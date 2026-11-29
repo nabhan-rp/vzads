@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>VZ Ads (ads.vz.gay) — Jaringan Periklanan &amp; Monetisasi Penerbit Ekosistem VZ</title>
+    <meta
+      name="description"
+      content="Jaringan periklanan kontekstual dan monetisasi penerbit ekosistem vz.gay. Kelola kampanye CPC/CPM, verifikasi ads.txt, moderasi keamanan konten, dan integrasi ads.js."
+    />
+    <meta name="robots" content="index, follow, max-image-preview:large" />
+    <meta name="author" content="PT Galeri Langkah Bahagia Yuwana (galbay)" />
+    <meta name="theme-color" content="#FAFAFA" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0B0D11" media="(prefers-color-scheme: dark)" />
+    <link rel="canonical" href="https://ads.vz.gay/" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="VZ Ads" />
+    <meta property="og:url" content="https://ads.vz.gay/" />
+    <meta property="og:locale" content="id_ID" />
+    <meta property="og:locale:alternate" content="en_US" />
+    <meta property="og:title" content="VZ Ads (ads.vz.gay) — Jaringan Periklanan &amp; Monetisasi Penerbit" />
+    <meta
+      property="og:description"
+      content="Platform pengiklan mandiri, monetisasi penerbit AdSense, dan moderasi jaringan untuk seluruh layanan ekosistem vz.gay."
+    />
+    <meta property="og:image" content="https://ads.vz.gay/og-banner.jpg" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="VZ Ads (ads.vz.gay) — Jaringan Periklanan &amp; Monetisasi Penerbit" />
+    <meta
+      name="twitter:description"
+      content="Platform pengiklan mandiri, monetisasi penerbit AdSense, dan moderasi jaringan untuk seluruh layanan ekosistem vz.gay."
+    />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "WebApplication",
+            "@id": "https://ads.vz.gay/#app",
+            "name": "VZ Ads",
+            "url": "https://ads.vz.gay/",
+            "applicationCategory": "BusinessApplication",
+            "operatingSystem": "All",
+            "inLanguage": ["id", "en"],
+            "description": "Jaringan periklanan kontekstual dan monetisasi penerbit ekosistem vz.gay dengan dukungan CPC/CPM, ads.txt, ads.js, React SDK, dan API pengiriman iklan.",
+            "publisher": {
+              "@type": "Organization",
+              "name": "PT Galeri Langkah Bahagia Yuwana (galbay)",
+              "url": "https://vz.gay"
+            }
+          }
+        ]
+      }
+    </script>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('vz_theme') || 'system';
+          var prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+          var isDark = saved === 'dark' || (saved === 'system' && prefersDark);
+          if (isDark) {
+            document.documentElement.classList.add('dark');
+          } else {
+            document.documentElement.classList.remove('dark');
+          }
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body class="bg-[#FAFAFA] text-slate-900 dark:bg-[#0B0D11] dark:text-slate-100 antialiased selection:bg-blue-600 selection:text-white">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

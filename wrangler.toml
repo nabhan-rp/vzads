@@ -1,0 +1,36 @@
+#:schema node_modules/wrangler/config-schema.json
+name = "vzads"
+compatibility_date = "2025-01-01"
+pages_build_output_dir = "dist"
+
+[vars]
+APP_DOMAIN = "ads.vz.gay"
+AUTH0_DOMAIN = "accounts.vz.gay"
+ACCOUNT_DASHBOARD_URL = "https://myaccount.vz.gay"
+METRICS_DASHBOARD_URL = "https://metrics.vz.gay"
+PAY_PORTAL_URL = "https://pay.vz.gay"
+SPONSOR_DOMAIN = "jajanserver.com"
+VITE_SUPPORT_API_URL = "https://support.vz.gay"
+VITE_SUPPORT_TURNSTILE_SITE_KEY = "0x4AAAAAAGWaOorjmzmCqhEP"
+
+# Catatan Arsitektur Produksi Cloudflare Pages Functions (ads.vz.gay):
+# 1. Aktifkan binding D1, KV, dan R2 di bawah setelah membuat resource di akun Cloudflare Anda
+#    (`npx wrangler d1 create vz_ads_db`, `npx wrangler kv namespace create ADS_KV`,
+#     `npx wrangler r2 bucket create vz-ads-creatives`).
+# 2. Simpan secret kriptografi & moderator HANYA melalui `wrangler pages secret put`:
+#    - VZ_ADS_SIGNING_SECRET
+#    - VZ_ADS_MODERATOR_PASSCODE
+# 3. Biarkan blok binding di bawah dalam komentar selama deploy preview tanpa UUID asli.
+#
+# [[d1_databases]]
+# binding = "ADS_DB"
+# database_name = "vz_ads_db"
+# database_id = "<YOUR_D1_DATABASE_ID>"
+#
+# [[kv_namespaces]]
+# binding = "ADS_KV"
+# id = "<YOUR_KV_NAMESPACE_ID>"
+#
+# [[r2_buckets]]
+# binding = "ADS_CREATIVES"
+# bucket_name = "vz-ads-creatives"
