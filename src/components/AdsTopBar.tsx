@@ -1,9 +1,23 @@
-import { useEffect, useState, type MouseEvent } from 'react';
-import { ArrowUpRight, Menu, Monitor, Moon, Sun, X } from 'lucide-react';
+import { useEffect, useRef, useState, type MouseEvent } from 'react';
+import {
+  ArrowUpRight,
+  ChevronDown,
+  CreditCard,
+  LogIn,
+  LogOut,
+  Menu,
+  Monitor,
+  Moon,
+  Sun,
+  User,
+  Wallet,
+  X,
+} from 'lucide-react';
 import { ADS_COPY } from '../data/adsI18n';
 import type { AdsRoute, AdsView } from '../hooks/useAdsRouter';
 import type { ThemePreference } from '../hooks/useTheme';
 import type { CurrencyCode, Language } from '../shared/adsTypes';
+import type { VzAccountUser } from '../shared/vzIdentity';
 
 interface AdsTopBarProps {
   lang: Language;
@@ -14,6 +28,11 @@ interface AdsTopBarProps {
   onChangeCurrency: (currency: CurrencyCode) => void;
   route: AdsRoute;
   onNavigate: (to: string) => void;
+  authUser: VzAccountUser | null;
+  authLoading: boolean;
+  authBusy: boolean;
+  onSignIn: () => void;
+  onSignOut: () => void;
 }
 
 export function AdsTopBar({
@@ -25,13 +44,39 @@ export function AdsTopBar({
   onChangeCurrency,
   route,
   onNavigate,
+  authUser,
+  authLoading,
+  authBusy,
+  onSignIn,
+  onSignOut,
 }: AdsTopBarProps) {
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement | null>(null);
   const t = ADS_COPY[lang];
 
   useEffect(() => {
     setDrawerOpen(false);
+    setMenuOpen(false);
   }, [route.pathname]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (e: globalThis.MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuOpen(false);
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [menuOpen]);
 
   useEffect(() => {
     if (!drawerOpen) return;
@@ -61,6 +106,13 @@ export function AdsTopBar({
     { view: 'moderator', path: '/moderator', label: t.nav.moderator },
     { view: 'sdk', path: '/sdk', label: t.nav.sdk },
   ];
+
+  const userDisplayName =
+    authUser?.name ||
+    (authUser?.preferredUsername ? `@${authUser.preferredUsername}` : null) ||
+    authUser?.vzMail ||
+    authUser?.primaryEmail ||
+    'Akun VZ';
 
   return (
     <>
@@ -100,17 +152,98 @@ export function AdsTopBar({
             })}
           </nav>
 
-          {/* Zone 3: 1 Primary Action + Mobile Drawer Toggle */}
+          {/* Zone 3: 1 Primary Account Action + Mobile Drawer Toggle */}
           <div className="flex items-center gap-2 shrink-0">
-            <a
-              href="https://myaccount.vz.gay"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs sm:text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-[#0B0D11]"
-            >
-              <span>myaccount.vz.gay</span>
-              <ArrowUpRight className="w-3.5 h-3.5" />
-            </a>
+            {authUser ? (
+              <div ref={menuRef} className="relative">
+                <button
+                  type="button"
+                  onClick={() => setMenuOpen((prev) => !prev)}
+                  aria-expanded={menuOpen}
+                  aria-haspopup="menu"
+                  className="inline-flex items-center gap-2 px-3.5 py-2 text-xs sm:text-sm font-medium text-slate-900 dark:text-white bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] hover:bg-slate-50 dark:hover:bg-[#191E28] rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <User className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                  <span className="max-w-[140px] truncate">{userDisplayName}</span>
+                  <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                </button>
+
+                {menuOpen && (
+                  <div
+                    role="menu"
+                    className="absolute right-0 mt-2 w-64 rounded-xl border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] shadow-lg py-2 z-50"
+                  >
+                    <div className="px-4 py-2.5 border-b border-slate-200 dark:border-[#232732]">
+                      <div className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                        {userDisplayName}
+                      </div>
+                      {(authUser.vzMail || authUser.primaryEmail) && (
+                        <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                          {authUser.vzMail || authUser.primaryEmail}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="py-1">
+                      <a
+                        role="menuitem"
+                        href="https://myaccount.vz.gay"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={() => setMenuOpen(false)}
+                        className="flex items-center justify-between gap-2 px-4 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#191E28]"
+                      >
+                        <span className="inline-flex items-center gap-2">
+                          <CreditCard className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                          <span>{t.auth.billingMenu}</span>
+                        </span>
+                        <ArrowUpRight className="w-3.5 h-3.5 text-slate-400" />
+                      </a>
+                      <a
+                        role="menuitem"
+                        href="https://pay.vz.gay"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={() => setMenuOpen(false)}
+                        className="flex items-center justify-between gap-2 px-4 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#191E28]"
+                      >
+                        <span className="inline-flex items-center gap-2">
+                          <Wallet className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                          <span>{t.auth.walletLink}</span>
+                        </span>
+                        <ArrowUpRight className="w-3.5 h-3.5 text-slate-400" />
+                      </a>
+                    </div>
+
+                    <div className="pt-1 border-t border-slate-200 dark:border-[#232732]">
+                      <button
+                        type="button"
+                        role="menuitem"
+                        disabled={authBusy}
+                        onClick={() => {
+                          setMenuOpen(false);
+                          onSignOut();
+                        }}
+                        className="w-full flex items-center gap-2 px-4 py-2 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-slate-50 dark:hover:bg-[#191E28] cursor-pointer disabled:opacity-50"
+                      >
+                        <LogOut className="w-3.5 h-3.5" />
+                        <span>{t.auth.signOut}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={authLoading || authBusy}
+                onClick={onSignIn}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs sm:text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-[#0B0D11]"
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                <span>{authBusy ? t.auth.signingIn : t.auth.signIn}</span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -168,6 +301,33 @@ export function AdsTopBar({
                   );
                 })}
               </nav>
+
+              <div className="pt-4 border-t border-slate-200 dark:border-[#232732] space-y-2">
+                <a
+                  href="https://myaccount.vz.gay"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex items-center justify-between px-3.5 py-2.5 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-50 dark:bg-[#171B24]"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <CreditCard className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                    <span>{t.auth.billingMenu}</span>
+                  </span>
+                  <ArrowUpRight className="w-3.5 h-3.5" />
+                </a>
+                <a
+                  href="https://pay.vz.gay"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex items-center justify-between px-3.5 py-2.5 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-50 dark:bg-[#171B24]"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Wallet className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                    <span>{t.auth.walletLink}</span>
+                  </span>
+                  <ArrowUpRight className="w-3.5 h-3.5" />
+                </a>
+              </div>
 
               <div className="pt-4 border-t border-slate-200 dark:border-[#232732] space-y-4">
                 <div>
@@ -258,3 +418,4 @@ export function AdsTopBar({
     </>
   );
 }
+

@@ -335,7 +335,7 @@ export function createInitialSeedData(): AdsStoreSnapshot {
       status: 'active',
       creative: {
         headline: 'Cloud VPS NVMe Indonesia & Singapura Mulai Rp 49rb/bln',
-        description: 'Deploy aplikasi web, Cloudflare tunnel, dan toko online dengan uptime 99.95% bersama sponsor infrastruktur ekosistem VZ.',
+        description: 'Deploy aplikasi web, tunnel aman, dan toko online dengan uptime 99.95% bersama sponsor infrastruktur ekosistem VZ.',
         ctaLabel: 'Lihat Paket Server',
         sponsorName: 'JajanServer',
         destinationUrl: 'https://jajanserver.com',

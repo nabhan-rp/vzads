@@ -18,6 +18,16 @@ import {
   type VerificationMethod,
 } from '../../src/shared/adsTypes';
 import { createInitialSeedData, type AdsStoreSnapshot } from '../../src/shared/seedData';
+import {
+  assertReadOnlyUserSelectSql,
+  buildDualIdentityWhereClause,
+  formatUserSummaryPayload,
+  hasIdentityCandidates,
+  matchesDualIdentity,
+  pickLatestIsoTimestamp,
+  type InternalUserSummaryResponse,
+  type UserIdentityCandidates,
+} from '../../src/shared/vzIdentity';
 import type { CloudflareEnv, D1Database } from '../types';
 
 export interface ClaimedModeratorRecord {
@@ -53,6 +63,10 @@ function mapSiteRow(row: Record<string, unknown>): PublisherSite {
     id: String(row.id),
     publisherId: String(row.publisher_id),
     publisherName: String(row.publisher_name),
+    ownerSub: row.owner_sub ? String(row.owner_sub) : undefined,
+    legacyAuth0Sub: row.legacy_auth0_sub ? String(row.legacy_auth0_sub) : undefined,
+    ownerEmail: row.owner_email ? String(row.owner_email) : undefined,
+    ownerVzMail: row.owner_vz_mail ? String(row.owner_vz_mail) : undefined,
     domain: String(row.domain),
     ecosystemRepo: row.ecosystem_repo ? String(row.ecosystem_repo) : undefined,
     category: String(row.category || 'Web & Blog'),
@@ -76,6 +90,10 @@ function mapUnitRow(row: Record<string, unknown>): AdUnit {
     siteId: String(row.site_id),
     siteDomain: String(row.site_domain),
     publisherId: String(row.publisher_id),
+    ownerSub: row.owner_sub ? String(row.owner_sub) : undefined,
+    legacyAuth0Sub: row.legacy_auth0_sub ? String(row.legacy_auth0_sub) : undefined,
+    ownerEmail: row.owner_email ? String(row.owner_email) : undefined,
+    ownerVzMail: row.owner_vz_mail ? String(row.owner_vz_mail) : undefined,
     name: String(row.name),
     format: String(row.format) as AdFormat,
     size: String(row.size) as AdSize,
@@ -93,6 +111,10 @@ function mapCampaignRow(row: Record<string, unknown>): Campaign {
     id: String(row.id),
     advertiserId: String(row.advertiser_id),
     advertiserName: String(row.advertiser_name),
+    ownerSub: row.owner_sub ? String(row.owner_sub) : undefined,
+    legacyAuth0Sub: row.legacy_auth0_sub ? String(row.legacy_auth0_sub) : undefined,
+    ownerEmail: row.owner_email ? String(row.owner_email) : undefined,
+    ownerVzMail: row.owner_vz_mail ? String(row.owner_vz_mail) : undefined,
     name: String(row.name),
     pricingModel: String(row.pricing_model) as PricingModel,
     format: String(row.format) as AdFormat,
@@ -158,6 +180,10 @@ function mapPayoutRow(row: Record<string, unknown>): PayoutRequest {
     id: String(row.id),
     publisherId: String(row.publisher_id),
     publisherName: String(row.publisher_name),
+    ownerSub: row.owner_sub ? String(row.owner_sub) : undefined,
+    legacyAuth0Sub: row.legacy_auth0_sub ? String(row.legacy_auth0_sub) : undefined,
+    ownerEmail: row.owner_email ? String(row.owner_email) : undefined,
+    ownerVzMail: row.owner_vz_mail ? String(row.owner_vz_mail) : undefined,
     amountIdr: Number(row.amount_idr || 0),
     destinationChannel: String(row.destination_channel) as PayoutRequest['destinationChannel'],
     destinationAccount: String(row.destination_account),
@@ -215,15 +241,19 @@ export class EdgeAdsRepository {
     await this.db
       .prepare(
         `INSERT INTO publisher_sites (
-          id, publisher_id, publisher_name, domain, ecosystem_repo, category,
-          safety_tier, status, verification_method, verification_token, ads_txt_line,
-          impressions, clicks, earnings_idr, created_at, verified_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          id, publisher_id, publisher_name, owner_sub, legacy_auth0_sub, owner_email, owner_vz_mail,
+          domain, ecosystem_repo, category, safety_tier, status, verification_method, verification_token,
+          ads_txt_line, impressions, clicks, earnings_idr, created_at, verified_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         site.id,
         site.publisherId,
         site.publisherName,
+        site.ownerSub || null,
+        site.legacyAuth0Sub || null,
+        site.ownerEmail || null,
+        site.ownerVzMail || null,
         site.domain,
         site.ecosystemRepo || null,
         site.category,
@@ -239,6 +269,21 @@ export class EdgeAdsRepository {
         site.verifiedAt || null,
       )
       .run();
+  }
+
+  async listSitesForIdentity(candidates: UserIdentityCandidates): Promise<PublisherSite[]> {
+    if (!hasIdentityCandidates(candidates)) return [];
+    if (!this.db) {
+      return getFallbackStore().sites.filter((s) => matchesDualIdentity(s, candidates));
+    }
+    const where = buildDualIdentityWhereClause(candidates, 'publisher_id');
+    const sql = `SELECT * FROM publisher_sites WHERE ${where.clause} ORDER BY created_at DESC`;
+    assertReadOnlyUserSelectSql(sql, where.bindings);
+    const { results } = await this.db
+      .prepare(sql)
+      .bind(...where.bindings)
+      .all<Record<string, unknown>>();
+    return results.map(mapSiteRow);
   }
 
   async updateSiteStatus(
@@ -294,15 +339,19 @@ export class EdgeAdsRepository {
     await this.db
       .prepare(
         `INSERT INTO ad_units (
-          id, site_id, site_domain, publisher_id, name, format, size,
-          allow_house_backfill, status, impressions, clicks, earnings_idr, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          id, site_id, site_domain, publisher_id, owner_sub, legacy_auth0_sub, owner_email, owner_vz_mail,
+          name, format, size, allow_house_backfill, status, impressions, clicks, earnings_idr, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         unit.id,
         unit.siteId,
         unit.siteDomain,
         unit.publisherId,
+        unit.ownerSub || null,
+        unit.legacyAuth0Sub || null,
+        unit.ownerEmail || null,
+        unit.ownerVzMail || null,
         unit.name,
         unit.format,
         unit.size,
@@ -316,10 +365,40 @@ export class EdgeAdsRepository {
       .run();
   }
 
+  async listUnitsForIdentity(candidates: UserIdentityCandidates): Promise<AdUnit[]> {
+    if (!hasIdentityCandidates(candidates)) return [];
+    if (!this.db) {
+      return getFallbackStore().units.filter((u) => matchesDualIdentity(u, candidates));
+    }
+    const where = buildDualIdentityWhereClause(candidates, 'publisher_id');
+    const sql = `SELECT * FROM ad_units WHERE ${where.clause} ORDER BY created_at DESC`;
+    assertReadOnlyUserSelectSql(sql, where.bindings);
+    const { results } = await this.db
+      .prepare(sql)
+      .bind(...where.bindings)
+      .all<Record<string, unknown>>();
+    return results.map(mapUnitRow);
+  }
+
   async listCampaigns(): Promise<Campaign[]> {
     if (!this.db) return getFallbackStore().campaigns;
     const { results } = await this.db
       .prepare(`SELECT * FROM campaigns ORDER BY created_at DESC`)
+      .all<Record<string, unknown>>();
+    return results.map(mapCampaignRow);
+  }
+
+  async listCampaignsForIdentity(candidates: UserIdentityCandidates): Promise<Campaign[]> {
+    if (!hasIdentityCandidates(candidates)) return [];
+    if (!this.db) {
+      return getFallbackStore().campaigns.filter((c) => matchesDualIdentity(c, candidates));
+    }
+    const where = buildDualIdentityWhereClause(candidates, 'advertiser_id');
+    const sql = `SELECT * FROM campaigns WHERE ${where.clause} ORDER BY created_at DESC`;
+    assertReadOnlyUserSelectSql(sql, where.bindings);
+    const { results } = await this.db
+      .prepare(sql)
+      .bind(...where.bindings)
       .all<Record<string, unknown>>();
     return results.map(mapCampaignRow);
   }
@@ -341,17 +420,22 @@ export class EdgeAdsRepository {
     await this.db
       .prepare(
         `INSERT INTO campaigns (
-          id, advertiser_id, advertiser_name, name, pricing_model, format, size, safety_tier,
-          bid_idr, daily_budget_idr, total_budget_idr, spent_idr, impressions, clicks,
-          target_properties, status, rejection_reason, creative_headline, creative_description,
-          creative_cta, creative_sponsor, creative_destination_url, creative_display_url,
-          creative_accent_hex, creative_keywords, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          id, advertiser_id, advertiser_name, owner_sub, legacy_auth0_sub, owner_email, owner_vz_mail,
+          name, pricing_model, format, size, safety_tier, bid_idr, daily_budget_idr, total_budget_idr,
+          spent_idr, impressions, clicks, target_properties, status, rejection_reason,
+          creative_headline, creative_description, creative_cta, creative_sponsor,
+          creative_destination_url, creative_display_url, creative_accent_hex, creative_keywords,
+          created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         c.id,
         c.advertiserId,
         c.advertiserName,
+        c.ownerSub || null,
+        c.legacyAuth0Sub || null,
+        c.ownerEmail || null,
+        c.ownerVzMail || null,
         c.name,
         c.pricingModel,
         c.format,
@@ -613,6 +697,21 @@ export class EdgeAdsRepository {
     return results.map(mapPayoutRow);
   }
 
+  async listPayoutsForIdentity(candidates: UserIdentityCandidates): Promise<PayoutRequest[]> {
+    if (!hasIdentityCandidates(candidates)) return [];
+    if (!this.db) {
+      return getFallbackStore().payouts.filter((p) => matchesDualIdentity(p, candidates));
+    }
+    const where = buildDualIdentityWhereClause(candidates, 'publisher_id');
+    const sql = `SELECT * FROM payouts WHERE ${where.clause} ORDER BY created_at DESC`;
+    assertReadOnlyUserSelectSql(sql, where.bindings);
+    const { results } = await this.db
+      .prepare(sql)
+      .bind(...where.bindings)
+      .all<Record<string, unknown>>();
+    return results.map(mapPayoutRow);
+  }
+
   async insertPayout(payout: PayoutRequest): Promise<void> {
     if (!this.db) {
       getFallbackStore().payouts.unshift(payout);
@@ -620,13 +719,19 @@ export class EdgeAdsRepository {
     }
     await this.db
       .prepare(
-        `INSERT INTO payouts (id, publisher_id, publisher_name, amount_idr, destination_channel, destination_account, status, reference_code, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO payouts (
+          id, publisher_id, publisher_name, owner_sub, legacy_auth0_sub, owner_email, owner_vz_mail,
+          amount_idr, destination_channel, destination_account, status, reference_code, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         payout.id,
         payout.publisherId,
         payout.publisherName,
+        payout.ownerSub || null,
+        payout.legacyAuth0Sub || null,
+        payout.ownerEmail || null,
+        payout.ownerVzMail || null,
         payout.amountIdr,
         payout.destinationChannel,
         payout.destinationAccount,
@@ -635,6 +740,81 @@ export class EdgeAdsRepository {
         payout.createdAt,
       )
       .run();
+  }
+
+  /**
+   * STRICTLY READ-ONLY cross-service summary for myaccount.vz.gay (vzdashboard).
+   * Issues only parameterized SELECT queries scoped to the user's dual-identity candidates.
+   */
+  async getReadOnlyUserSummary(candidates: UserIdentityCandidates): Promise<InternalUserSummaryResponse> {
+    if (!hasIdentityCandidates(candidates)) {
+      return formatUserSummaryPayload({
+        siteCount: 0,
+        activeCampaignCount: 0,
+        payoutCount: 0,
+        lastActivityAt: null,
+      });
+    }
+
+    if (!this.db) {
+      const store = getFallbackStore();
+      const userSites = store.sites.filter((s) => matchesDualIdentity(s, candidates));
+      const userActiveCampaigns = store.campaigns.filter(
+        (c) => c.status === 'active' && matchesDualIdentity(c, candidates),
+      );
+      const userPayouts = store.payouts.filter((p) => matchesDualIdentity(p, candidates));
+      const lastActivityAt = pickLatestIsoTimestamp([
+        ...userSites.map((s) => s.verifiedAt || s.createdAt),
+        ...userActiveCampaigns.map((c) => c.updatedAt || c.createdAt),
+        ...userPayouts.map((p) => p.createdAt),
+      ]);
+      return formatUserSummaryPayload({
+        siteCount: userSites.length,
+        activeCampaignCount: userActiveCampaigns.length,
+        payoutCount: userPayouts.length,
+        lastActivityAt,
+      });
+    }
+
+    const siteWhere = buildDualIdentityWhereClause(candidates, 'publisher_id');
+    const siteSql = `SELECT COUNT(*) AS cnt, MAX(COALESCE(verified_at, created_at)) AS last_at FROM publisher_sites WHERE ${siteWhere.clause}`;
+    assertReadOnlyUserSelectSql(siteSql, siteWhere.bindings);
+
+    const campaignWhere = buildDualIdentityWhereClause(candidates, 'advertiser_id');
+    const campaignSql = `SELECT COUNT(*) AS cnt, MAX(COALESCE(updated_at, created_at)) AS last_at FROM campaigns WHERE status = 'active' AND ${campaignWhere.clause}`;
+    assertReadOnlyUserSelectSql(campaignSql, campaignWhere.bindings);
+
+    const payoutWhere = buildDualIdentityWhereClause(candidates, 'publisher_id');
+    const payoutSql = `SELECT COUNT(*) AS cnt, MAX(created_at) AS last_at FROM payouts WHERE ${payoutWhere.clause}`;
+    assertReadOnlyUserSelectSql(payoutSql, payoutWhere.bindings);
+
+    const [siteRow, campaignRow, payoutRow] = await Promise.all([
+      this.db
+        .prepare(siteSql)
+        .bind(...siteWhere.bindings)
+        .first<{ cnt: number; last_at: string | null }>(),
+      this.db
+        .prepare(campaignSql)
+        .bind(...campaignWhere.bindings)
+        .first<{ cnt: number; last_at: string | null }>(),
+      this.db
+        .prepare(payoutSql)
+        .bind(...payoutWhere.bindings)
+        .first<{ cnt: number; last_at: string | null }>(),
+    ]);
+
+    const lastActivityAt = pickLatestIsoTimestamp([
+      siteRow?.last_at,
+      campaignRow?.last_at,
+      payoutRow?.last_at,
+    ]);
+
+    return formatUserSummaryPayload({
+      siteCount: Number(siteRow?.cnt || 0),
+      activeCampaignCount: Number(campaignRow?.cnt || 0),
+      payoutCount: Number(payoutRow?.cnt || 0),
+      lastActivityAt,
+    });
   }
 
   async getClaimedModeratorHash(): Promise<ClaimedModeratorRecord | null> {

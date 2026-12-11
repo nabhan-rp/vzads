@@ -82,3 +82,31 @@ ads.vz.gay, pub-vz-core01, DIRECT, f08c47fec0942fa0
   lang={lang}
 />
 ```
+
+---
+
+## 4. Migrasi Akun VZ (`accounts.vz.gay`) & Ringkasan Dasbor (`myaccount.vz.gay`)
+
+### A. Migrasi Kolom Dual-Identity di D1 (`vz_ads_db`)
+Jika database `vz_ads_db` sudah ada sebelumnya, jalankan skrip migrasi berikut agar kolom `owner_sub`, `legacy_auth0_sub`, `owner_email`, dan `owner_vz_mail` ditambahkan pada tabel `publisher_sites`, `ad_units`, `campaigns`, dan `payouts`:
+```bash
+npx wrangler d1 execute vz_ads_db --remote --file=./cloudflare/migration-vz-accounts.sql
+```
+
+### B. OIDC PKCE (S256) ke `accounts.vz.gay`
+1. Pastikan client publik `vzads` terdaftar di `vzaccounts` dengan `redirect_uris = ["https://ads.vz.gay/auth/callback"]`.
+2. Di Pages/Worker `vzads`, pasang Service Binding `VZACCOUNTS` -> `vzaccounts` (opsional, otomatis fallback ke `https://accounts.vz.gay/.well-known/jwks.json`).
+3. Endpoint autentikasi aktif:
+   - `GET /api/auth/url` (membuat `state`, `nonce`, dan PKCE `S256`)
+   - `GET /auth/callback` (menukar `code`, memverifikasi JWT via JWKS/VZACCOUNTS, dan menerbitkan cookie sesi `HttpOnly`)
+   - `GET /api/auth/status` & `POST /api/auth/logout`
+
+### C. Endpoint Internal Read-Only untuk `vzdashboard` (`myaccount.vz.gay`)
+1. Setel secret bersama di kedua proyek (`vzads` dan `vzdashboard`):
+   ```bash
+   npx wrangler pages secret put INTERNAL_RPC_SECRET --project-name=vzads
+   ```
+2. Di `vzdashboard`, Service Binding `VZADS` -> `vzads` memanggil:
+   - `GET /internal/v1/user-summary`
+   - Header: `X-VZ-Internal-Secret`, `X-VZ-User-Sub`, `X-VZ-Legacy-Sub`, `X-VZ-User-Email`, `X-VZ-Mail` (juga menerima `X-VZ-User-VzMail`).
+   - Query ke `ADS_DB` bersifat **strictly read-only** (`SELECT COUNT(*)` berparameter) dengan pencarian dual-identity.

@@ -29,6 +29,32 @@ import {
   type ServedAdPayload,
 } from './src/shared/adsTypes.ts';
 import { createInitialSeedData } from './src/shared/seedData.ts';
+import {
+  buildUserIdentityCandidates,
+  formatUserSummaryPayload,
+  hasIdentityCandidates,
+  matchesDualIdentity,
+  pickLatestIsoTimestamp,
+  type VzAccountUser,
+} from './src/shared/vzIdentity.ts';
+import {
+  OIDC_STATE_COOKIE,
+  VZ_DEFAULT_CLIENT_ID,
+  VZ_DEFAULT_SCOPE,
+  VZ_SESSION_COOKIE,
+  computePkceChallengeS256,
+  exchangeOidcAuthorizationCode,
+  fetchVzUserinfo,
+  generatePkceVerifier,
+  normalizeIssuer,
+  parseCookies,
+  renderOAuthCallbackHtml,
+  serializeCookie,
+  sha256Hex,
+  signVzUserSessionCookieValue,
+  verifyVzAccountJwt,
+} from './functions/lib/vzOidc.ts';
+import { verifyHmacToken } from './functions/lib/edgeCrypto.ts';
 
 dotenv.config();
 
@@ -134,6 +160,108 @@ function verifyTrackingToken(token: string): TrackingTokenPayload | null {
   } catch {
     return null;
   }
+}
+
+// Bounded in-memory OIDC PKCE state store anchored on globalThis (single-use CSRF protection)
+interface PendingOidcStateEntry {
+  nonceHash: string;
+  oidcNonce: string;
+  codeVerifier: string;
+  redirectUri: string;
+  expiresAt: number;
+}
+
+const globalOidc = globalThis as typeof globalThis & {
+  __vzAdsOidcStates?: Map<string, PendingOidcStateEntry>;
+};
+const pendingOidcStates = (globalOidc.__vzAdsOidcStates ??= new Map());
+const MAX_PENDING_OIDC_STATES = 1000;
+const OIDC_STATE_TTL_MS = 10 * 60 * 1000;
+
+function getAppUrl(): string {
+  const raw = (process.env['APP_URL'] || `http://localhost:${PORT}`).trim();
+  return raw.replace(/\/+$/, '');
+}
+
+function getExpectedAppOrigin(): string {
+  try {
+    return new URL(getAppUrl()).origin;
+  } catch {
+    return `http://localhost:${PORT}`;
+  }
+}
+
+function getOidcIssuer(): string {
+  return normalizeIssuer(process.env['VZ_ACCOUNTS_ISSUER']);
+}
+
+function getOidcClientId(): string {
+  return (process.env['VZ_OIDC_CLIENT_ID'] || VZ_DEFAULT_CLIENT_ID).trim();
+}
+
+function getOidcScope(): string {
+  return (process.env['VZ_OIDC_SCOPE'] || VZ_DEFAULT_SCOPE).trim();
+}
+
+function getOidcRedirectUri(): string {
+  const explicit = (process.env['VZ_OIDC_REDIRECT_URI'] || '').trim();
+  if (explicit && process.env['APP_URL'] === undefined) return explicit;
+  return `${getAppUrl()}/auth/callback`;
+}
+
+async function resolveExpressVzUser(req: Request): Promise<VzAccountUser | null> {
+  const issuer = getOidcIssuer();
+  const clientId = getOidcClientId();
+
+  // 1. Direct Bearer JWT from Akun VZ
+  const authHeader = req.headers.authorization || '';
+  if (authHeader.startsWith('Bearer ')) {
+    const token = authHeader.slice('Bearer '.length).trim();
+    if (token.split('.').length === 3) {
+      const claims = await verifyVzAccountJwt(token, { issuer, expectedAud: clientId });
+      if (claims) {
+        let userinfo = null;
+        if (!claims.email && !claims.vz_mail) {
+          userinfo = await fetchVzUserinfo({ issuer, accessToken: token });
+        }
+        return {
+          vzSub: claims.sub,
+          legacyAuth0Sub: claims.legacy_auth0_sub || userinfo?.legacy_auth0_sub || null,
+          primaryEmail: claims.email || userinfo?.email || null,
+          vzMail: claims.vz_mail || userinfo?.vz_mail || null,
+          preferredUsername: claims.preferred_username || userinfo?.preferred_username || null,
+          name: claims.name || userinfo?.name || null,
+          vzMailActivated: Boolean(claims.vz_mail_activated ?? userinfo?.vz_mail_activated),
+        };
+      }
+    }
+  }
+
+  // 2. Signed HttpOnly session cookie
+  const cookies = parseCookies(req.headers.cookie || null);
+  const rawSession = cookies[VZ_SESSION_COOKIE];
+  if (!rawSession) return null;
+  const session = await verifyHmacToken<{
+    typ?: string;
+    sub?: string;
+    legacySub?: string | null;
+    email?: string | null;
+    vzMail?: string | null;
+    username?: string | null;
+    name?: string | null;
+    vzMailActivated?: boolean;
+  }>(rawSession, SIGNING_SECRET);
+  if (!session || session.typ !== 'vz_user_session' || !session.sub) return null;
+
+  return {
+    vzSub: String(session.sub),
+    legacyAuth0Sub: session.legacySub ? String(session.legacySub) : null,
+    primaryEmail: session.email ? String(session.email) : null,
+    vzMail: session.vzMail ? String(session.vzMail) : null,
+    preferredUsername: session.username ? String(session.username) : null,
+    name: session.name ? String(session.name) : null,
+    vzMailActivated: Boolean(session.vzMailActivated),
+  };
 }
 
 // Runtime store seeded with realistic VZ ecosystem properties and campaigns
@@ -267,8 +395,246 @@ function selectWinningCampaign(options: {
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
   app.disable('x-powered-by');
   app.use(express.json({ limit: '64kb' }));
+
+  // Akun VZ OIDC PKCE (S256) Authentication Endpoints
+  app.get('/api/auth/url', async (_req, res) => {
+    const now = Date.now();
+    for (const [k, entry] of pendingOidcStates.entries()) {
+      if (entry.expiresAt <= now) pendingOidcStates.delete(k);
+    }
+    while (pendingOidcStates.size >= MAX_PENDING_OIDC_STATES) {
+      const oldestKey = pendingOidcStates.keys().next().value;
+      if (!oldestKey) break;
+      pendingOidcStates.delete(oldestKey);
+    }
+
+    const issuer = getOidcIssuer();
+    const clientId = getOidcClientId();
+    const scope = getOidcScope();
+    const redirectUri = getOidcRedirectUri();
+
+    const state = crypto.randomBytes(24).toString('hex');
+    const browserNonce = crypto.randomBytes(24).toString('hex');
+    const oidcNonce = crypto.randomBytes(16).toString('hex');
+    const codeVerifier = generatePkceVerifier(48);
+    const codeChallenge = await computePkceChallengeS256(codeVerifier);
+    const nonceHash = await sha256Hex(browserNonce);
+
+    pendingOidcStates.set(state, {
+      nonceHash,
+      oidcNonce,
+      codeVerifier,
+      redirectUri,
+      expiresAt: now + OIDC_STATE_TTL_MS,
+    });
+
+    res.setHeader(
+      'Set-Cookie',
+      serializeCookie(OIDC_STATE_COOKIE, browserNonce, {
+        path: '/auth/callback',
+        maxAge: 600,
+        httpOnly: true,
+        secure: true,
+        sameSite: 'None',
+      }),
+    );
+
+    const params = new URLSearchParams({
+      client_id: clientId,
+      redirect_uri: redirectUri,
+      response_type: 'code',
+      scope,
+      state,
+      nonce: oidcNonce,
+      code_challenge: codeChallenge,
+      code_challenge_method: 'S256',
+    });
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      url: `${issuer}/oauth/authorize?${params.toString()}`,
+      issuer,
+      clientId,
+      redirectUri,
+    });
+  });
+
+  app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
+    const error = typeof req.query['error'] === 'string' ? req.query['error'] : undefined;
+    const code = typeof req.query['code'] === 'string' ? req.query['code'] : undefined;
+    const state = typeof req.query['state'] === 'string' ? req.query['state'] : undefined;
+    const cookies = parseCookies(req.headers.cookie || null);
+    const stateNonce = cookies[OIDC_STATE_COOKIE];
+
+    const clearStateHeader = serializeCookie(OIDC_STATE_COOKIE, '', {
+      path: '/auth/callback',
+      maxAge: 0,
+      httpOnly: true,
+      secure: true,
+      sameSite: 'None',
+    });
+    res.setHeader('Set-Cookie', clearStateHeader);
+    res.setHeader('Cache-Control', 'no-store');
+
+    const entry = state ? pendingOidcStates.get(state) : undefined;
+    if (state) pendingOidcStates.delete(state); // Single-use
+
+    const nonceValid =
+      Boolean(entry && entry.expiresAt > Date.now() && stateNonce) &&
+      safeEqualStrings(entry!.nonceHash, await sha256Hex(stateNonce!));
+
+    if (error || !code || !entry || !nonceValid) {
+      res
+        .status(400)
+        .type('html')
+        .send(renderOAuthCallbackHtml(false, error || 'State OIDC tidak valid atau kedaluwarsa.'));
+      return;
+    }
+
+    const issuer = getOidcIssuer();
+    const clientId = getOidcClientId();
+
+    try {
+      const tokenData = await exchangeOidcAuthorizationCode({
+        issuer,
+        clientId,
+        clientSecret: process.env['VZ_OIDC_CLIENT_SECRET'],
+        code,
+        codeVerifier: entry.codeVerifier,
+        redirectUri: entry.redirectUri,
+      });
+
+      const verifiedId = tokenData.id_token
+        ? await verifyVzAccountJwt(tokenData.id_token, {
+            issuer,
+            expectedAud: clientId,
+            expectedNonce: entry.oidcNonce,
+          })
+        : null;
+      const verifiedAccess = await verifyVzAccountJwt(tokenData.access_token, {
+        issuer,
+        expectedAud: clientId,
+      });
+
+      const primaryClaims = verifiedId || verifiedAccess;
+      if (!primaryClaims) {
+        res
+          .status(401)
+          .type('html')
+          .send(renderOAuthCallbackHtml(false, 'Verifikasi tanda tangan token Akun VZ gagal.'));
+        return;
+      }
+
+      const userinfo = await fetchVzUserinfo({ issuer, accessToken: tokenData.access_token });
+      const user: VzAccountUser = {
+        vzSub: primaryClaims.sub,
+        legacyAuth0Sub: primaryClaims.legacy_auth0_sub || userinfo?.legacy_auth0_sub || null,
+        primaryEmail: primaryClaims.email || userinfo?.email || null,
+        vzMail: primaryClaims.vz_mail || userinfo?.vz_mail || null,
+        preferredUsername: primaryClaims.preferred_username || userinfo?.preferred_username || null,
+        name: primaryClaims.name || userinfo?.name || null,
+        vzMailActivated: Boolean(primaryClaims.vz_mail_activated ?? userinfo?.vz_mail_activated),
+      };
+
+      const sessionToken = await signVzUserSessionCookieValue(user, SIGNING_SECRET);
+      res.setHeader('Set-Cookie', [
+        clearStateHeader,
+        serializeCookie(VZ_SESSION_COOKIE, sessionToken, {
+          path: '/',
+          maxAge: 7 * 24 * 60 * 60,
+          httpOnly: true,
+          secure: true,
+          sameSite: 'None',
+        }),
+      ]);
+      res.status(200).type('html').send(renderOAuthCallbackHtml(true));
+    } catch (err) {
+      console.error('OIDC callback error:', err);
+      res.status(500).type('html').send(renderOAuthCallbackHtml(false, 'Pertukaran token Akun VZ gagal.'));
+    }
+  });
+
+  app.get('/api/auth/status', async (req, res) => {
+    const user = await resolveExpressVzUser(req);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      authenticated: Boolean(user),
+      user,
+      issuer: getOidcIssuer(),
+      clientId: getOidcClientId(),
+      accountPortalUrl: process.env['ACCOUNT_DASHBOARD_URL'] || 'https://myaccount.vz.gay',
+      payPortalUrl: process.env['PAY_PORTAL_URL'] || 'https://pay.vz.gay',
+    });
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    const origin = req.headers.origin;
+    const expectedOrigin = getExpectedAppOrigin();
+    if (!origin || origin !== expectedOrigin) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    res.setHeader(
+      'Set-Cookie',
+      serializeCookie(VZ_SESSION_COOKIE, '', {
+        path: '/',
+        maxAge: 0,
+        httpOnly: true,
+        secure: true,
+        sameSite: 'None',
+      }),
+    );
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, authenticated: false });
+  });
+
+  // Internal Read-Only Endpoint for Service Binding from vzdashboard (myaccount.vz.gay)
+  app.get('/internal/v1/user-summary', (req, res) => {
+    const expectedSecret = (process.env['INTERNAL_RPC_SECRET'] || '').trim();
+    const providedSecret = String(req.headers['x-vz-internal-secret'] || '').trim();
+    if (!expectedSecret || !providedSecret || !safeEqualStrings(providedSecret, expectedSecret)) {
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(401).json({ ok: false, error: 'UNAUTHORIZED' });
+      return;
+    }
+
+    const candidates = buildUserIdentityCandidates({
+      vzSub: String(req.headers['x-vz-user-sub'] || ''),
+      legacyAuth0Sub: String(req.headers['x-vz-legacy-sub'] || ''),
+      primaryEmail: String(req.headers['x-vz-user-email'] || ''),
+      vzMail: String(req.headers['x-vz-mail'] || req.headers['x-vz-user-vzmail'] || ''),
+    });
+
+    if (!hasIdentityCandidates(candidates)) {
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(400).json({ ok: false, error: 'MISSING_USER_IDENTITY' });
+      return;
+    }
+
+    const userSites = store.sites.filter((s) => matchesDualIdentity(s, candidates));
+    const userActiveCampaigns = store.campaigns.filter(
+      (c) => c.status === 'active' && matchesDualIdentity(c, candidates),
+    );
+    const userPayouts = store.payouts.filter((p) => matchesDualIdentity(p, candidates));
+    const lastActivityAt = pickLatestIsoTimestamp([
+      ...userSites.map((s) => s.verifiedAt || s.createdAt),
+      ...userActiveCampaigns.map((c) => c.updatedAt || c.createdAt),
+      ...userPayouts.map((p) => p.createdAt),
+    ]);
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(
+      formatUserSummaryPayload({
+        siteCount: userSites.length,
+        activeCampaignCount: userActiveCampaigns.length,
+        payoutCount: userPayouts.length,
+        lastActivityAt,
+      }),
+    );
+  });
 
   // Universal zero-dependency embed script: GET /sdk/ads.js
   app.get('/sdk/ads.js', (req, res) => {
@@ -557,14 +923,25 @@ async function startServer() {
   });
 
   // Campaigns CRUD (Advertiser Console)
-  app.get('/api/v1/campaigns', (_req, res) => {
+  app.get('/api/v1/campaigns', async (req, res) => {
+    if (req.query.scope === 'mine') {
+      const vzUser = await resolveExpressVzUser(req);
+      if (!vzUser) {
+        res.status(401).json({ error: 'Sign in with Akun VZ required.' });
+        return;
+      }
+      const candidates = buildUserIdentityCandidates(vzUser);
+      res.json({ campaigns: store.campaigns.filter((c) => matchesDualIdentity(c, candidates)) });
+      return;
+    }
     res.json({ campaigns: store.campaigns });
   });
 
-  app.post('/api/v1/campaigns', (req, res) => {
+  app.post('/api/v1/campaigns', async (req, res) => {
+    const vzUser = await resolveExpressVzUser(req);
     const body = req.body || {};
     const name = sanitizeText(body.name, 90);
-    const advertiserName = sanitizeText(body.advertiserName || 'VZ Advertiser', 60);
+    const advertiserName = sanitizeText(body.advertiserName || vzUser?.name || 'VZ Advertiser', 60);
     const pricingModel = sanitizeText(body.pricingModel, 24) as PricingModel;
     const format = sanitizeText(body.format, 24) as AdFormat;
     const size = sanitizeText(body.size || 'fluid', 16) as AdSize;
@@ -642,8 +1019,12 @@ async function startServer() {
     const nowIso = new Date().toISOString();
     const campaign: Campaign = {
       id: `cmp-${crypto.randomBytes(4).toString('hex')}`,
-      advertiserId: 'adv-selfserve',
+      advertiserId: vzUser?.vzSub || 'adv-selfserve',
       advertiserName,
+      ownerSub: vzUser?.vzSub,
+      legacyAuth0Sub: vzUser?.legacyAuth0Sub || undefined,
+      ownerEmail: vzUser?.primaryEmail || undefined,
+      ownerVzMail: vzUser?.vzMail || undefined,
       name,
       pricingModel,
       format,
@@ -711,11 +1092,22 @@ async function startServer() {
   });
 
   // Publisher Sites & ads.txt Verification
-  app.get('/api/v1/sites', (_req, res) => {
+  app.get('/api/v1/sites', async (req, res) => {
+    if (req.query.scope === 'mine') {
+      const vzUser = await resolveExpressVzUser(req);
+      if (!vzUser) {
+        res.status(401).json({ error: 'Sign in with Akun VZ required.' });
+        return;
+      }
+      const candidates = buildUserIdentityCandidates(vzUser);
+      res.json({ sites: store.sites.filter((s) => matchesDualIdentity(s, candidates)) });
+      return;
+    }
     res.json({ sites: store.sites });
   });
 
-  app.post('/api/v1/sites', (req, res) => {
+  app.post('/api/v1/sites', async (req, res) => {
+    const vzUser = await resolveExpressVzUser(req);
     const body = req.body || {};
     const rawDomain = sanitizeText(body.domain, 128)
       .toLowerCase()
@@ -747,6 +1139,10 @@ async function startServer() {
       id: `site-${suffix}`,
       publisherId,
       publisherName,
+      ownerSub: vzUser?.vzSub,
+      legacyAuth0Sub: vzUser?.legacyAuth0Sub || undefined,
+      ownerEmail: vzUser?.primaryEmail || undefined,
+      ownerVzMail: vzUser?.vzMail || undefined,
       domain: rawDomain,
       ecosystemRepo,
       category,
@@ -811,11 +1207,22 @@ async function startServer() {
   });
 
   // Ad Units (Slots)
-  app.get('/api/v1/units', (_req, res) => {
+  app.get('/api/v1/units', async (req, res) => {
+    if (req.query.scope === 'mine') {
+      const vzUser = await resolveExpressVzUser(req);
+      if (!vzUser) {
+        res.status(401).json({ error: 'Sign in with Akun VZ required.' });
+        return;
+      }
+      const candidates = buildUserIdentityCandidates(vzUser);
+      res.json({ units: store.units.filter((u) => matchesDualIdentity(u, candidates)) });
+      return;
+    }
     res.json({ units: store.units });
   });
 
-  app.post('/api/v1/units', (req, res) => {
+  app.post('/api/v1/units', async (req, res) => {
+    const vzUser = await resolveExpressVzUser(req);
     const body = req.body || {};
     const siteId = sanitizeText(body.siteId, 64);
     const name = sanitizeText(body.name, 80);
@@ -842,6 +1249,10 @@ async function startServer() {
       siteId: site.id,
       siteDomain: site.domain,
       publisherId: site.publisherId,
+      ownerSub: vzUser?.vzSub || site.ownerSub,
+      legacyAuth0Sub: vzUser?.legacyAuth0Sub || site.legacyAuth0Sub,
+      ownerEmail: vzUser?.primaryEmail || site.ownerEmail,
+      ownerVzMail: vzUser?.vzMail || site.ownerVzMail,
       name,
       format,
       size,
@@ -858,11 +1269,25 @@ async function startServer() {
   });
 
   // Publisher Payouts (VZ Pay / Bank Transfer / Wise USD)
-  app.get('/api/v1/payouts', (_req, res) => {
+  app.get('/api/v1/payouts', async (req, res) => {
+    if (req.query.scope === 'mine') {
+      const vzUser = await resolveExpressVzUser(req);
+      if (!vzUser) {
+        res.status(401).json({ error: 'Sign in with Akun VZ required.' });
+        return;
+      }
+      const candidates = buildUserIdentityCandidates(vzUser);
+      res.json({
+        payouts: store.payouts.filter((p) => matchesDualIdentity(p, candidates)),
+        minPayoutIdr: MIN_PAYOUT_IDR,
+      });
+      return;
+    }
     res.json({ payouts: store.payouts, minPayoutIdr: MIN_PAYOUT_IDR });
   });
 
-  app.post('/api/v1/payouts', (req, res) => {
+  app.post('/api/v1/payouts', async (req, res) => {
+    const vzUser = await resolveExpressVzUser(req);
     const body = req.body || {};
     const publisherId = sanitizeText(body.publisherId, 64);
     const amountIdr = Number(body.amountIdr ?? 0);
@@ -905,6 +1330,10 @@ async function startServer() {
       id: `pay-${crypto.randomBytes(4).toString('hex')}`,
       publisherId,
       publisherName: matchingSites[0].publisherName,
+      ownerSub: vzUser?.vzSub || matchingSites[0].ownerSub,
+      legacyAuth0Sub: vzUser?.legacyAuth0Sub || matchingSites[0].legacyAuth0Sub,
+      ownerEmail: vzUser?.primaryEmail || matchingSites[0].ownerEmail,
+      ownerVzMail: vzUser?.vzMail || matchingSites[0].ownerVzMail,
       amountIdr: Math.round(amountIdr),
       destinationChannel,
       destinationAccount,

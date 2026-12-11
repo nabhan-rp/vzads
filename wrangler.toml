@@ -5,7 +5,10 @@ pages_build_output_dir = "dist"
 
 [vars]
 APP_DOMAIN = "ads.vz.gay"
-AUTH0_DOMAIN = "accounts.vz.gay"
+VZ_ACCOUNTS_ISSUER = "https://accounts.vz.gay"
+VZ_OIDC_CLIENT_ID = "vzads"
+VZ_OIDC_REDIRECT_URI = "https://ads.vz.gay/auth/callback"
+VZ_OIDC_SCOPE = "openid profile email"
 ACCOUNT_DASHBOARD_URL = "https://myaccount.vz.gay"
 METRICS_DASHBOARD_URL = "https://metrics.vz.gay"
 PAY_PORTAL_URL = "https://pay.vz.gay"
@@ -14,12 +17,14 @@ VITE_SUPPORT_API_URL = "https://support.vz.gay"
 VITE_SUPPORT_TURNSTILE_SITE_KEY = "0x4AAAAAAGWaOorjmzmCqhEP"
 
 # Catatan Arsitektur Produksi Cloudflare Pages Functions (ads.vz.gay):
-# 1. Aktifkan binding D1, KV, dan R2 di bawah setelah membuat resource di akun Cloudflare Anda
+# 1. Aktifkan binding D1, KV, R2, dan Service Binding VZACCOUNTS di bawah setelah resource siap
 #    (`npx wrangler d1 create vz_ads_db`, `npx wrangler kv namespace create ADS_KV`,
 #     `npx wrangler r2 bucket create vz-ads-creatives`).
-# 2. Simpan secret kriptografi & moderator HANYA melalui `wrangler pages secret put`:
+# 2. Simpan secret kriptografi, moderator, & RPC internal HANYA melalui `wrangler pages secret put`:
 #    - VZ_ADS_SIGNING_SECRET
 #    - VZ_ADS_MODERATOR_PASSCODE
+#    - INTERNAL_RPC_SECRET (harus sama dengan INTERNAL_RPC_SECRET di vzdashboard)
+#    - VZ_OIDC_CLIENT_SECRET (opsional jika client OIDC dibuat confidential; public PKCE tidak wajib)
 # 3. Biarkan blok binding di bawah dalam komentar selama deploy preview tanpa UUID asli.
 #
 # [[d1_databases]]
@@ -34,3 +39,7 @@ VITE_SUPPORT_TURNSTILE_SITE_KEY = "0x4AAAAAAGWaOorjmzmCqhEP"
 # [[r2_buckets]]
 # binding = "ADS_CREATIVES"
 # bucket_name = "vz-ads-creatives"
+#
+# [[services]]
+# binding = "VZACCOUNTS"
+# service = "vzaccounts"

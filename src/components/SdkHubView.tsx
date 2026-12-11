@@ -164,7 +164,7 @@ export function EcosystemAdPlacement() {
   );
 }`;
 
-  const apiSnippet = `// 1. Fetch eligible ad from Cloudflare edge auction
+  const apiSnippet = `// 1. Fetch eligible ad from VZ Ads edge auction
 const res = await fetch(
   'https://ads.vz.gay/api/v1/serve?unitId=${bp.unitId}&siteDomain=${bp.domain}&format=${bp.format}&size=${bp.size}'
 );

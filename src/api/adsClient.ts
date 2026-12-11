@@ -14,6 +14,7 @@ import type {
 
 async function apiJson<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
+    credentials: 'include',
     ...init,
     headers: {
       'Content-Type': 'application/json',
@@ -27,10 +28,15 @@ async function apiJson<T>(path: string, init?: RequestInit): Promise<T> {
   return data;
 }
 
+function withScope(path: string, scope?: 'all' | 'mine'): string {
+  return scope === 'mine' ? `${path}?scope=mine` : path;
+}
+
 export const adsApi = {
   getOverview: () => apiJson<NetworkOverviewResponse>('/api/v1/overview'),
 
-  getCampaigns: () => apiJson<{ campaigns: Campaign[] }>('/api/v1/campaigns'),
+  getCampaigns: (scope?: 'all' | 'mine') =>
+    apiJson<{ campaigns: Campaign[] }>(withScope('/api/v1/campaigns', scope)),
 
   createCampaign: (payload: {
     name: string;
@@ -60,7 +66,8 @@ export const adsApi = {
       body: JSON.stringify(payload),
     }),
 
-  getSites: () => apiJson<{ sites: PublisherSite[] }>('/api/v1/sites'),
+  getSites: (scope?: 'all' | 'mine') =>
+    apiJson<{ sites: PublisherSite[] }>(withScope('/api/v1/sites', scope)),
 
   createSite: (payload: {
     domain: string;
@@ -77,7 +84,8 @@ export const adsApi = {
       body: JSON.stringify({ proofText: proofText || '' }),
     }),
 
-  getUnits: () => apiJson<{ units: AdUnit[] }>('/api/v1/units'),
+  getUnits: (scope?: 'all' | 'mine') =>
+    apiJson<{ units: AdUnit[] }>(withScope('/api/v1/units', scope)),
 
   createUnit: (payload: {
     siteId: string;
@@ -87,7 +95,8 @@ export const adsApi = {
     allowHouseBackfill: boolean;
   }) => apiJson<{ unit: AdUnit }>('/api/v1/units', { method: 'POST', body: JSON.stringify(payload) }),
 
-  getPayouts: () => apiJson<{ payouts: PayoutRequest[]; minPayoutIdr: number }>('/api/v1/payouts'),
+  getPayouts: (scope?: 'all' | 'mine') =>
+    apiJson<{ payouts: PayoutRequest[]; minPayoutIdr: number }>(withScope('/api/v1/payouts', scope)),
 
   createPayout: (payload: {
     publisherId: string;

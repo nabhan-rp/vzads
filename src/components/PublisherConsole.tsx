@@ -1,5 +1,5 @@
 import { useMemo, useState, type FormEvent } from 'react';
-import { ArrowUpRight, Check, CheckCircle2, Code2, Copy, Download, Plus, X } from 'lucide-react';
+import { ArrowUpRight, Check, CheckCircle2, Code2, Copy, CreditCard, Download, Plus, X } from 'lucide-react';
 import { adsApi } from '../api/adsClient';
 import { ADS_COPY } from '../data/adsI18n';
 import {
@@ -13,6 +13,7 @@ import {
   type PublisherSite,
   type SafetyTier,
 } from '../shared/adsTypes';
+import type { VzAccountUser } from '../shared/vzIdentity';
 import { downloadCsv, formatCtr, formatEcpm, formatMoney, formatNumber, formatTimestamp } from '../utils/format';
 
 interface PublisherConsoleProps {
@@ -21,6 +22,7 @@ interface PublisherConsoleProps {
   sites: PublisherSite[];
   units: AdUnit[];
   payouts: PayoutRequest[];
+  authUser?: VzAccountUser | null;
   onRefresh: () => void;
   onNotify: (message: string) => void;
 }
@@ -31,6 +33,7 @@ export function PublisherConsole({
   sites,
   units,
   payouts,
+  authUser: _authUser,
   onRefresh,
   onNotify,
 }: PublisherConsoleProps) {
@@ -209,7 +212,17 @@ export function PublisherConsole({
           </h1>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">{t.publisher.subtitle}</p>
         </div>
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <a
+            href="https://myaccount.vz.gay"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] hover:bg-slate-50 dark:hover:bg-[#191E28] rounded-lg whitespace-nowrap"
+          >
+            <CreditCard className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+            <span>{t.auth.billingMenu}</span>
+            <ArrowUpRight className="w-3.5 h-3.5" />
+          </a>
           <button
             type="button"
             onClick={() => {
@@ -443,7 +456,44 @@ export function PublisherConsole({
 
       {/* Tab 3: Payouts & VZ Pay Bridge */}
       {tab === 'payouts' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div className="space-y-5">
+          <div className="rounded-xl border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] px-5 py-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-lg bg-blue-50 dark:bg-blue-500/15 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+                <CreditCard className="w-4 h-4" />
+              </div>
+              <div>
+                <div className="text-sm font-semibold text-slate-900 dark:text-white">
+                  {t.auth.billingCardTitle}
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  {t.auth.billingCardDescPublisher}
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <a
+                href="https://myaccount.vz.gay"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 rounded-lg transition-colors whitespace-nowrap"
+              >
+                <span>{t.auth.manageBillingBtn}</span>
+                <ArrowUpRight className="w-3.5 h-3.5" />
+              </a>
+              <a
+                href="https://pay.vz.gay"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-[#232732] hover:bg-slate-50 dark:hover:bg-[#191E28] rounded-lg transition-colors whitespace-nowrap"
+              >
+                <span>{t.auth.openVzPayBtn}</span>
+                <ArrowUpRight className="w-3.5 h-3.5" />
+              </a>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <form
             onSubmit={handleRequestPayout}
             className="lg:col-span-5 rounded-xl border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] p-5 space-y-4 self-start"
@@ -518,16 +568,27 @@ export function PublisherConsole({
 
             {errorMsg && <p className="text-xs text-red-600 dark:text-red-400 font-medium">{errorMsg}</p>}
 
-            <div className="flex items-center justify-between gap-3 pt-2">
-              <a
-                href="https://pay.vz.gay"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline"
-              >
-                <span>pay.vz.gay</span>
-                <ArrowUpRight className="w-3.5 h-3.5" />
-              </a>
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+              <div className="flex items-center gap-3">
+                <a
+                  href="https://myaccount.vz.gay"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline"
+                >
+                  <span>myaccount.vz.gay</span>
+                  <ArrowUpRight className="w-3.5 h-3.5" />
+                </a>
+                <a
+                  href="https://pay.vz.gay"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:underline"
+                >
+                  <span>pay.vz.gay</span>
+                  <ArrowUpRight className="w-3.5 h-3.5" />
+                </a>
+              </div>
               <button
                 type="submit"
                 disabled={busy}
@@ -598,6 +659,7 @@ export function PublisherConsole({
                 </tbody>
               </table>
             </div>
+          </div>
           </div>
         </div>
       )}

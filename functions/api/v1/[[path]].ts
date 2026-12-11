@@ -18,6 +18,7 @@ import {
   type SafetyTier,
   type ServedAdPayload,
 } from '../../../src/shared/adsTypes';
+import { buildUserIdentityCandidates } from '../../../src/shared/vzIdentity';
 import {
   constantTimeEqual,
   hashPasscodePbkdf2,
@@ -28,6 +29,7 @@ import {
   verifyPasscodePbkdf2,
 } from '../../lib/edgeCrypto';
 import { EdgeAdsRepository } from '../../lib/edgeStore';
+import { resolveVzUserFromRequest } from '../../lib/vzOidc';
 import type { CloudflareEnv, PagesFunction } from '../../types';
 
 const VALID_FORMATS = new Set<AdFormat>(['display_banner', 'native_feed', 'sponsored_search', 'utility_ribbon']);
@@ -419,12 +421,20 @@ export const onRequest: PagesFunction = async ({ request, env, params }) => {
 
   // GET /api/v1/campaigns
   if (method === 'GET' && routeKey === 'campaigns') {
+    const scope = new URL(request.url).searchParams.get('scope');
+    if (scope === 'mine') {
+      const vzUser = await resolveVzUserFromRequest(request, env);
+      if (!vzUser) return jsonResponse({ error: 'Sign in with Akun VZ required.' }, 401);
+      const campaigns = await repo.listCampaignsForIdentity(buildUserIdentityCandidates(vzUser));
+      return jsonResponse({ campaigns });
+    }
     const campaigns = await repo.listCampaigns();
     return jsonResponse({ campaigns });
   }
 
   // POST /api/v1/campaigns
   if (method === 'POST' && routeKey === 'campaigns') {
+    const vzUser = await resolveVzUserFromRequest(request, env);
     const body = await parseJsonBody(request);
     const creativeBody = (body.creative && typeof body.creative === 'object'
       ? body.creative
@@ -487,8 +497,12 @@ export const onRequest: PagesFunction = async ({ request, env, params }) => {
     const nowIso = new Date().toISOString();
     const campaign: Campaign = {
       id: `cmp-${randomHex(4)}`,
-      advertiserId: 'adv-selfserve',
+      advertiserId: vzUser?.vzSub || 'adv-selfserve',
       advertiserName,
+      ownerSub: vzUser?.vzSub,
+      legacyAuth0Sub: vzUser?.legacyAuth0Sub || undefined,
+      ownerEmail: vzUser?.primaryEmail || undefined,
+      ownerVzMail: vzUser?.vzMail || undefined,
       name,
       pricingModel,
       format,
@@ -558,12 +572,20 @@ export const onRequest: PagesFunction = async ({ request, env, params }) => {
 
   // GET /api/v1/sites
   if (method === 'GET' && routeKey === 'sites') {
+    const scope = new URL(request.url).searchParams.get('scope');
+    if (scope === 'mine') {
+      const vzUser = await resolveVzUserFromRequest(request, env);
+      if (!vzUser) return jsonResponse({ error: 'Sign in with Akun VZ required.' }, 401);
+      const sites = await repo.listSitesForIdentity(buildUserIdentityCandidates(vzUser));
+      return jsonResponse({ sites });
+    }
     const sites = await repo.listSites();
     return jsonResponse({ sites });
   }
 
   // POST /api/v1/sites
   if (method === 'POST' && routeKey === 'sites') {
+    const vzUser = await resolveVzUserFromRequest(request, env);
     const body = await parseJsonBody(request);
     const rawDomain = sanitizeText(body.domain, 128)
       .toLowerCase()
@@ -590,6 +612,10 @@ export const onRequest: PagesFunction = async ({ request, env, params }) => {
       id: `site-${suffix}`,
       publisherId,
       publisherName,
+      ownerSub: vzUser?.vzSub,
+      legacyAuth0Sub: vzUser?.legacyAuth0Sub || undefined,
+      ownerEmail: vzUser?.primaryEmail || undefined,
+      ownerVzMail: vzUser?.vzMail || undefined,
       domain: rawDomain,
       ecosystemRepo,
       category,
@@ -650,12 +676,20 @@ export const onRequest: PagesFunction = async ({ request, env, params }) => {
 
   // GET /api/v1/units
   if (method === 'GET' && routeKey === 'units') {
+    const scope = new URL(request.url).searchParams.get('scope');
+    if (scope === 'mine') {
+      const vzUser = await resolveVzUserFromRequest(request, env);
+      if (!vzUser) return jsonResponse({ error: 'Sign in with Akun VZ required.' }, 401);
+      const units = await repo.listUnitsForIdentity(buildUserIdentityCandidates(vzUser));
+      return jsonResponse({ units });
+    }
     const units = await repo.listUnits();
     return jsonResponse({ units });
   }
 
   // POST /api/v1/units
   if (method === 'POST' && routeKey === 'units') {
+    const vzUser = await resolveVzUserFromRequest(request, env);
     const body = await parseJsonBody(request);
     const siteId = sanitizeText(body.siteId, 64);
     const name = sanitizeText(body.name, 80);
@@ -675,6 +709,10 @@ export const onRequest: PagesFunction = async ({ request, env, params }) => {
       siteId: site.id,
       siteDomain: site.domain,
       publisherId: site.publisherId,
+      ownerSub: vzUser?.vzSub || site.ownerSub,
+      legacyAuth0Sub: vzUser?.legacyAuth0Sub || site.legacyAuth0Sub,
+      ownerEmail: vzUser?.primaryEmail || site.ownerEmail,
+      ownerVzMail: vzUser?.vzMail || site.ownerVzMail,
       name,
       format,
       size,
@@ -691,12 +729,20 @@ export const onRequest: PagesFunction = async ({ request, env, params }) => {
 
   // GET /api/v1/payouts
   if (method === 'GET' && routeKey === 'payouts') {
+    const scope = new URL(request.url).searchParams.get('scope');
+    if (scope === 'mine') {
+      const vzUser = await resolveVzUserFromRequest(request, env);
+      if (!vzUser) return jsonResponse({ error: 'Sign in with Akun VZ required.' }, 401);
+      const payouts = await repo.listPayoutsForIdentity(buildUserIdentityCandidates(vzUser));
+      return jsonResponse({ payouts, minPayoutIdr: MIN_PAYOUT_IDR });
+    }
     const payouts = await repo.listPayouts();
     return jsonResponse({ payouts, minPayoutIdr: MIN_PAYOUT_IDR });
   }
 
   // POST /api/v1/payouts
   if (method === 'POST' && routeKey === 'payouts') {
+    const vzUser = await resolveVzUserFromRequest(request, env);
     const body = await parseJsonBody(request);
     const publisherId = sanitizeText(body.publisherId, 64);
     const amountIdr = Number(body.amountIdr ?? 0);
@@ -734,6 +780,10 @@ export const onRequest: PagesFunction = async ({ request, env, params }) => {
       id: `pay-${randomHex(4)}`,
       publisherId,
       publisherName: matchingSites[0].publisherName,
+      ownerSub: vzUser?.vzSub || matchingSites[0].ownerSub,
+      legacyAuth0Sub: vzUser?.legacyAuth0Sub || matchingSites[0].legacyAuth0Sub,
+      ownerEmail: vzUser?.primaryEmail || matchingSites[0].ownerEmail,
+      ownerVzMail: vzUser?.vzMail || matchingSites[0].ownerVzMail,
       amountIdr: Math.round(amountIdr),
       destinationChannel,
       destinationAccount,

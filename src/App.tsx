@@ -13,6 +13,7 @@ import { useAdsRouter } from './hooks/useAdsRouter';
 import { useCurrency } from './hooks/useCurrency';
 import { useLanguage } from './hooks/useLanguage';
 import { useTheme } from './hooks/useTheme';
+import { useVzAuth } from './hooks/useVzAuth';
 import type {
   AdUnit,
   Campaign,
@@ -32,6 +33,7 @@ export default function App() {
   const [sites, setSites] = useState<PublisherSite[]>([]);
   const [units, setUnits] = useState<AdUnit[]>([]);
   const [payouts, setPayouts] = useState<PayoutRequest[]>([]);
+  const [dataScope, setDataScope] = useState<'all' | 'mine'>('all');
   const [loading, setLoading] = useState(true);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -42,20 +44,40 @@ export default function App() {
     setToast(message);
   }, []);
 
+  const auth = useVzAuth({
+    popupBlockedMessage: ADS_COPY[lang].auth.popupBlocked,
+    onAuthChange: (isAuthed) => {
+      if (!isAuthed) {
+        setDataScope('all');
+        showToast(lang === 'id' ? 'Anda telah keluar dari Akun VZ.' : 'Signed out of your VZ Account.');
+      } else {
+        showToast(lang === 'id' ? 'Berhasil masuk dengan Akun VZ.' : 'Signed in with your VZ Account.');
+      }
+    },
+  });
+
+  useEffect(() => {
+    if (!auth.error) return;
+    showToast(auth.error);
+    auth.clearError();
+  }, [auth, showToast]);
+
   useEffect(() => {
     if (!toast) return;
-    const timer = window.setTimeout(() => setToast(null), 3600);
+    const timer = window.setTimeout(() => setToast(null), 3800);
     return () => window.clearTimeout(timer);
   }, [toast]);
+
+  const effectiveScope = auth.authenticated ? dataScope : 'all';
 
   const refreshAllData = useCallback(async () => {
     try {
       const [ov, cmp, st, un, pay] = await Promise.all([
         adsApi.getOverview(),
-        adsApi.getCampaigns(),
-        adsApi.getSites(),
-        adsApi.getUnits(),
-        adsApi.getPayouts(),
+        adsApi.getCampaigns(effectiveScope),
+        adsApi.getSites(effectiveScope),
+        adsApi.getUnits(effectiveScope),
+        adsApi.getPayouts(effectiveScope),
       ]);
       setOverview(ov);
       setCampaigns(cmp.campaigns);
@@ -67,11 +89,11 @@ export default function App() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [effectiveScope]);
 
   useEffect(() => {
     refreshAllData();
-  }, [refreshAllData]);
+  }, [refreshAllData, auth.authenticated]);
 
   useEffect(() => {
     const t = ADS_COPY[lang];
@@ -96,6 +118,11 @@ export default function App() {
         onChangeCurrency={setCurrency}
         route={route}
         onNavigate={navigate}
+        authUser={auth.user}
+        authLoading={auth.loading}
+        authBusy={auth.busy}
+        onSignIn={auth.signIn}
+        onSignOut={auth.signOut}
       />
 
       <WorkspaceToolbar
@@ -106,6 +133,9 @@ export default function App() {
         onChangeCurrency={setCurrency}
         theme={theme}
         onChangeTheme={setTheme}
+        authenticated={auth.authenticated}
+        dataScope={effectiveScope}
+        onChangeDataScope={setDataScope}
       />
 
       <main className="flex-1">
@@ -127,6 +157,7 @@ export default function App() {
             currency={currency}
             campaigns={campaigns}
             sites={sites}
+            authUser={auth.user}
             onRefresh={refreshAllData}
             onNotify={showToast}
           />
@@ -139,6 +170,7 @@ export default function App() {
             sites={sites}
             units={units}
             payouts={payouts}
+            authUser={auth.user}
             onRefresh={refreshAllData}
             onNotify={showToast}
           />

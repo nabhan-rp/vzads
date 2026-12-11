@@ -12,6 +12,9 @@ interface WorkspaceToolbarProps {
   onChangeCurrency: (currency: CurrencyCode) => void;
   theme: ThemePreference;
   onChangeTheme: (theme: ThemePreference) => void;
+  authenticated?: boolean;
+  dataScope?: 'all' | 'mine';
+  onChangeDataScope?: (scope: 'all' | 'mine') => void;
 }
 
 export function WorkspaceToolbar({
@@ -22,6 +25,9 @@ export function WorkspaceToolbar({
   onChangeCurrency,
   theme,
   onChangeTheme,
+  authenticated = false,
+  dataScope = 'all',
+  onChangeDataScope,
 }: WorkspaceToolbarProps) {
   const t = ADS_COPY[lang];
   const sectionLabel =
@@ -34,6 +40,7 @@ export function WorkspaceToolbar({
           : view === 'moderator'
             ? t.nav.moderator
             : t.nav.sdk;
+  const showScopeToggle = authenticated && onChangeDataScope && (view === 'advertiser' || view === 'publisher');
 
   return (
     <div className="border-b border-slate-200/80 dark:border-[#232732] bg-white dark:bg-[#101319]">
@@ -57,6 +64,35 @@ export function WorkspaceToolbar({
 
         {/* Utility Preference Controls (Workspace Level, NOT in TopBar) */}
         <div className="hidden sm:flex items-center gap-3">
+          {showScopeToggle && (
+            <div
+              role="group"
+              aria-label="Data Scope"
+              className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#171B24] border border-slate-200/70 dark:border-[#232732]"
+            >
+              {(
+                [
+                  { id: 'all', label: t.auth.scopeAll },
+                  { id: 'mine', label: t.auth.scopeMine },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => onChangeDataScope(opt.id)}
+                  aria-pressed={dataScope === opt.id}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    dataScope === opt.id
+                      ? 'bg-white dark:bg-[#232938] text-slate-900 dark:text-white'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          )}
+
           {/* Currency Switcher */}
           <div
             role="group"

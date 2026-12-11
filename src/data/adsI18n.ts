@@ -26,6 +26,22 @@ export const ADS_COPY: Record<
       currencyLabel: string;
       languageLabel: string;
     };
+    auth: {
+      signIn: string;
+      signingIn: string;
+      signOut: string;
+      billingMenu: string;
+      walletLink: string;
+      accountDashboard: string;
+      scopeAll: string;
+      scopeMine: string;
+      billingCardTitle: string;
+      billingCardDescAdvertiser: string;
+      billingCardDescPublisher: string;
+      manageBillingBtn: string;
+      openVzPayBtn: string;
+      popupBlocked: string;
+    };
     formats: Record<AdFormat, string>;
     pricing: Record<PricingModel, string>;
     safety: Record<SafetyTier, { label: string; short: string; desc: string }>;
@@ -169,6 +185,24 @@ export const ADS_COPY: Record<
       currencyLabel: 'Mata Uang',
       languageLabel: 'Bahasa',
     },
+    auth: {
+      signIn: 'Masuk Akun VZ',
+      signingIn: 'Menghubungkan...',
+      signOut: 'Keluar',
+      billingMenu: 'Profil Penagihan & VZ Pay',
+      walletLink: 'Dompet VZ Pay (pay.vz.gay)',
+      accountDashboard: 'Dasbor Akun VZ (myaccount.vz.gay)',
+      scopeAll: 'Semua Ekosistem',
+      scopeMine: 'Data Saya',
+      billingCardTitle: 'Profil Penagihan & Pembayaran VZ Pay',
+      billingCardDescAdvertiser:
+        'Kelola metode pembayaran kampanye, riwayat faktur, dan saldo VZ Pay Anda di pusat Akun VZ.',
+      billingCardDescPublisher:
+        'Atur profil penerima pencairan, rekening tujuan, dan pantau mutasi VZ Pay langsung di pusat Akun VZ.',
+      manageBillingBtn: 'Kelola di myaccount.vz.gay',
+      openVzPayBtn: 'Buka pay.vz.gay',
+      popupBlocked: 'Jendela masuk diblokir browser. Izinkan pop-up untuk masuk dengan Akun VZ.',
+    },
     formats: {
       display_banner: 'Banner Display',
       native_feed: 'Kartu Native Feed',
@@ -213,7 +247,7 @@ export const ADS_COPY: Record<
       kicker: 'Jaringan Periklanan & Monetisasi Ekosistem vz.gay',
       headline: 'Monetisasi properti web dan jalankan kampanye iklan kontekstual di seluruh ekosistem VZ.',
       subheadline:
-        'Satu jaringan iklan ringan berbasis edge Cloudflare untuk pengiklan, penerbit situs, dan moderator keamanan konten — lengkap dengan skrip ads.js, React SDK, verifikasi ads.txt, dan bagi hasil 75% untuk penerbit.',
+        'Satu jaringan iklan ringan berbasis edge VZ untuk pengiklan, penerbit situs, dan moderator keamanan konten — lengkap dengan skrip ads.js, React SDK, verifikasi ads.txt, dan bagi hasil 75% untuk penerbit.',
       ctaAdvertiser: 'Kelola Kampanye Pengiklan',
       ctaPublisher: 'Monetisasi Situs Penerbit',
       ctaSdk: 'Lihat SDK & Integrasi',
@@ -351,6 +385,24 @@ export const ADS_COPY: Record<
       currencyLabel: 'Currency',
       languageLabel: 'Language',
     },
+    auth: {
+      signIn: 'Sign in with VZ Account',
+      signingIn: 'Connecting...',
+      signOut: 'Sign out',
+      billingMenu: 'Billing & VZ Pay Profile',
+      walletLink: 'VZ Pay Wallet (pay.vz.gay)',
+      accountDashboard: 'VZ Account Dashboard (myaccount.vz.gay)',
+      scopeAll: 'All Ecosystem',
+      scopeMine: 'My Data',
+      billingCardTitle: 'VZ Pay Billing & Settlement Profile',
+      billingCardDescAdvertiser:
+        'Manage campaign payment methods, billing invoices, and your VZ Pay balance from your VZ Account.',
+      billingCardDescPublisher:
+        'Configure payout beneficiaries, bank/wallet destinations, and track VZ Pay settlements in your VZ Account.',
+      manageBillingBtn: 'Manage at myaccount.vz.gay',
+      openVzPayBtn: 'Open pay.vz.gay',
+      popupBlocked: 'Sign-in popup was blocked by your browser. Allow popups to sign in with your VZ Account.',
+    },
     formats: {
       display_banner: 'Display Banner',
       native_feed: 'Native Feed Card',
@@ -395,7 +447,7 @@ export const ADS_COPY: Record<
       kicker: 'vz.gay Ecosystem Advertising & Publisher Monetization Network',
       headline: 'Monetize web properties and run contextual ad campaigns across the VZ ecosystem.',
       subheadline:
-        'A lightweight Cloudflare-edge ad network built for advertisers, publishers, and safety moderators — complete with ads.js, React SDK, ads.txt verification, and 75% publisher revenue share.',
+        'A lightweight VZ edge ad network built for advertisers, publishers, and safety moderators — complete with ads.js, React SDK, ads.txt verification, and 75% publisher revenue share.',
       ctaAdvertiser: 'Manage Campaigns',
       ctaPublisher: 'Monetize Your Site',
       ctaSdk: 'Explore SDK & Docs',

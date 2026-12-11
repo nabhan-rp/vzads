@@ -25,14 +25,24 @@ export interface R2Bucket {
   put(key: string, value: ArrayBuffer | ReadableStream | string): Promise<void>;
 }
 
+export interface CfFetcher {
+  fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
+}
+
 export interface CloudflareEnv {
   ADS_DB?: D1Database;
   ADS_KV?: KVNamespace;
   ADS_CREATIVES?: R2Bucket;
+  VZACCOUNTS?: CfFetcher;
   VZ_ADS_SIGNING_SECRET?: string;
   VZ_ADS_MODERATOR_PASSCODE?: string;
+  INTERNAL_RPC_SECRET?: string;
+  VZ_ACCOUNTS_ISSUER?: string;
+  VZ_OIDC_CLIENT_ID?: string;
+  VZ_OIDC_CLIENT_SECRET?: string;
+  VZ_OIDC_REDIRECT_URI?: string;
+  VZ_OIDC_SCOPE?: string;
   APP_DOMAIN?: string;
-  AUTH0_DOMAIN?: string;
   ACCOUNT_DASHBOARD_URL?: string;
   METRICS_DASHBOARD_URL?: string;
   PAY_PORTAL_URL?: string;

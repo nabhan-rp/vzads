@@ -1,5 +1,5 @@
 import { useMemo, useState, type FormEvent } from 'react';
-import { Download, Pause, Play, Plus, Search, X } from 'lucide-react';
+import { ArrowUpRight, CreditCard, Download, Pause, Play, Plus, Search, X } from 'lucide-react';
 import { adsApi } from '../api/adsClient';
 import { ADS_COPY } from '../data/adsI18n';
 import type {
@@ -13,6 +13,7 @@ import type {
   PublisherSite,
   SafetyTier,
 } from '../shared/adsTypes';
+import type { VzAccountUser } from '../shared/vzIdentity';
 import { downloadCsv, formatCtr, formatMoney, formatNumber } from '../utils/format';
 
 interface AdvertiserConsoleProps {
@@ -20,6 +21,7 @@ interface AdvertiserConsoleProps {
   currency: CurrencyCode;
   campaigns: Campaign[];
   sites: PublisherSite[];
+  authUser?: VzAccountUser | null;
   onRefresh: () => void;
   onNotify: (message: string) => void;
 }
@@ -29,6 +31,7 @@ export function AdvertiserConsole({
   currency,
   campaigns,
   sites,
+  authUser,
   onRefresh,
   onNotify,
 }: AdvertiserConsoleProps) {
@@ -188,6 +191,9 @@ export function AdvertiserConsole({
             type="button"
             onClick={() => {
               setFormError(null);
+              if (!advertiserName && authUser?.name) {
+                setAdvertiserName(authUser.name);
+              }
               setModalOpen(true);
             }}
             className="inline-flex items-center gap-1.5 px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
@@ -224,6 +230,43 @@ export function AdvertiserConsole({
             {formatCtr(totalImpressions, totalClicks)} ·{' '}
             {campaigns.filter((c) => c.status === 'active').length}
           </div>
+        </div>
+      </div>
+
+      {/* Centralized Billing Profile & VZ Pay Strip */}
+      <div className="rounded-xl border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] px-5 py-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div className="flex items-start gap-3">
+          <div className="w-9 h-9 rounded-lg bg-blue-50 dark:bg-blue-500/15 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+            <CreditCard className="w-4 h-4" />
+          </div>
+          <div>
+            <div className="text-sm font-semibold text-slate-900 dark:text-white">
+              {t.auth.billingCardTitle}
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              {t.auth.billingCardDescAdvertiser}
+            </p>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <a
+            href="https://myaccount.vz.gay"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 rounded-lg transition-colors whitespace-nowrap"
+          >
+            <span>{t.auth.manageBillingBtn}</span>
+            <ArrowUpRight className="w-3.5 h-3.5" />
+          </a>
+          <a
+            href="https://pay.vz.gay"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-[#232732] hover:bg-slate-50 dark:hover:bg-[#191E28] rounded-lg transition-colors whitespace-nowrap"
+          >
+            <span>{t.auth.openVzPayBtn}</span>
+            <ArrowUpRight className="w-3.5 h-3.5" />
+          </a>
         </div>
       </div>
 

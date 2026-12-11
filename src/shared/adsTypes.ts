@@ -39,6 +39,10 @@ export interface Campaign {
   id: string;
   advertiserId: string;
   advertiserName: string;
+  ownerSub?: string;
+  legacyAuth0Sub?: string;
+  ownerEmail?: string;
+  ownerVzMail?: string;
   name: string;
   pricingModel: PricingModel;
   format: AdFormat;
@@ -62,6 +66,10 @@ export interface PublisherSite {
   id: string;
   publisherId: string; // pub-vz-xxxx
   publisherName: string;
+  ownerSub?: string;
+  legacyAuth0Sub?: string;
+  ownerEmail?: string;
+  ownerVzMail?: string;
   domain: string;
   ecosystemRepo?: string;
   category: string;
@@ -83,6 +91,10 @@ export interface AdUnit {
   siteId: string;
   siteDomain: string;
   publisherId: string;
+  ownerSub?: string;
+  legacyAuth0Sub?: string;
+  ownerEmail?: string;
+  ownerVzMail?: string;
   name: string;
   format: AdFormat;
   size: AdSize;
@@ -125,6 +137,10 @@ export interface PayoutRequest {
   id: string;
   publisherId: string;
   publisherName: string;
+  ownerSub?: string;
+  legacyAuth0Sub?: string;
+  ownerEmail?: string;
+  ownerVzMail?: string;
   amountIdr: number;
   destinationChannel: 'vz_pay' | 'bank_transfer_idr' | 'wise_usd';
   destinationAccount: string;

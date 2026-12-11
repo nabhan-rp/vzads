@@ -5,6 +5,10 @@ CREATE TABLE IF NOT EXISTS publisher_sites (
   id TEXT PRIMARY KEY,
   publisher_id TEXT NOT NULL,
   publisher_name TEXT NOT NULL,
+  owner_sub TEXT DEFAULT NULL,
+  legacy_auth0_sub TEXT DEFAULT NULL,
+  owner_email TEXT DEFAULT NULL COLLATE NOCASE,
+  owner_vz_mail TEXT DEFAULT NULL COLLATE NOCASE,
   domain TEXT NOT NULL UNIQUE,
   ecosystem_repo TEXT DEFAULT NULL,
   category TEXT NOT NULL DEFAULT 'Web & Blog',
@@ -25,6 +29,10 @@ CREATE TABLE IF NOT EXISTS ad_units (
   site_id TEXT NOT NULL REFERENCES publisher_sites(id) ON DELETE CASCADE,
   site_domain TEXT NOT NULL,
   publisher_id TEXT NOT NULL,
+  owner_sub TEXT DEFAULT NULL,
+  legacy_auth0_sub TEXT DEFAULT NULL,
+  owner_email TEXT DEFAULT NULL COLLATE NOCASE,
+  owner_vz_mail TEXT DEFAULT NULL COLLATE NOCASE,
   name TEXT NOT NULL,
   format TEXT NOT NULL CHECK (format IN ('display_banner', 'native_feed', 'sponsored_search', 'utility_ribbon')),
   size TEXT NOT NULL CHECK (size IN ('728x90', '300x250', '320x100', '160x600', 'fluid')),
@@ -40,6 +48,10 @@ CREATE TABLE IF NOT EXISTS campaigns (
   id TEXT PRIMARY KEY,
   advertiser_id TEXT NOT NULL,
   advertiser_name TEXT NOT NULL,
+  owner_sub TEXT DEFAULT NULL,
+  legacy_auth0_sub TEXT DEFAULT NULL,
+  owner_email TEXT DEFAULT NULL COLLATE NOCASE,
+  owner_vz_mail TEXT DEFAULT NULL COLLATE NOCASE,
   name TEXT NOT NULL,
   pricing_model TEXT NOT NULL CHECK (pricing_model IN ('cpc', 'cpm', 'house_sponsor')),
   format TEXT NOT NULL CHECK (format IN ('display_banner', 'native_feed', 'sponsored_search', 'utility_ribbon')),
@@ -96,6 +108,10 @@ CREATE TABLE IF NOT EXISTS payouts (
   id TEXT PRIMARY KEY,
   publisher_id TEXT NOT NULL,
   publisher_name TEXT NOT NULL,
+  owner_sub TEXT DEFAULT NULL,
+  legacy_auth0_sub TEXT DEFAULT NULL,
+  owner_email TEXT DEFAULT NULL COLLATE NOCASE,
+  owner_vz_mail TEXT DEFAULT NULL COLLATE NOCASE,
   amount_idr INTEGER NOT NULL,
   destination_channel TEXT NOT NULL CHECK (destination_channel IN ('vz_pay', 'bank_transfer_idr', 'wise_usd')),
   destination_account TEXT NOT NULL,
@@ -111,10 +127,28 @@ CREATE TABLE IF NOT EXISTS moderator_settings (
 );
 
 CREATE INDEX IF NOT EXISTS idx_sites_domain ON publisher_sites(domain);
+CREATE INDEX IF NOT EXISTS idx_sites_owner_sub ON publisher_sites(owner_sub);
+CREATE INDEX IF NOT EXISTS idx_sites_legacy_sub ON publisher_sites(legacy_auth0_sub);
+CREATE INDEX IF NOT EXISTS idx_sites_owner_email ON publisher_sites(owner_email);
+CREATE INDEX IF NOT EXISTS idx_sites_owner_vz_mail ON publisher_sites(owner_vz_mail);
+
 CREATE INDEX IF NOT EXISTS idx_units_site ON ad_units(site_id);
+CREATE INDEX IF NOT EXISTS idx_units_owner_sub ON ad_units(owner_sub);
+CREATE INDEX IF NOT EXISTS idx_units_legacy_sub ON ad_units(legacy_auth0_sub);
+
 CREATE INDEX IF NOT EXISTS idx_campaigns_active ON campaigns(status, safety_tier, format);
+CREATE INDEX IF NOT EXISTS idx_campaigns_owner_sub ON campaigns(owner_sub);
+CREATE INDEX IF NOT EXISTS idx_campaigns_legacy_sub ON campaigns(legacy_auth0_sub);
+CREATE INDEX IF NOT EXISTS idx_campaigns_owner_email ON campaigns(owner_email);
+CREATE INDEX IF NOT EXISTS idx_campaigns_owner_vz_mail ON campaigns(owner_vz_mail);
+
 CREATE INDEX IF NOT EXISTS idx_events_created ON ad_events(created_at);
+
 CREATE INDEX IF NOT EXISTS idx_payouts_publisher ON payouts(publisher_id);
+CREATE INDEX IF NOT EXISTS idx_payouts_owner_sub ON payouts(owner_sub);
+CREATE INDEX IF NOT EXISTS idx_payouts_legacy_sub ON payouts(legacy_auth0_sub);
+CREATE INDEX IF NOT EXISTS idx_payouts_owner_email ON payouts(owner_email);
+CREATE INDEX IF NOT EXISTS idx_payouts_owner_vz_mail ON payouts(owner_vz_mail);
 
 -- Initial VZ Ecosystem Publisher Properties
 INSERT OR IGNORE INTO publisher_sites (
