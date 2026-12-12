@@ -1,4 +1,4 @@
-import { resolveSigningSecret } from '../../lib/edgeCrypto';
+import { resolveSessionSecret } from '../../lib/edgeCrypto';
 import {
   OIDC_STATE_COOKIE,
   OIDC_TX_COOKIE,
@@ -6,24 +6,44 @@ import {
   VZ_DEFAULT_SCOPE,
   createOidcAuthorizationRequest,
   normalizeIssuer,
+  sanitizeReturnToPath,
   serializeCookie,
 } from '../../lib/vzOidc';
 import type { PagesFunction } from '../../types';
 
 export const onRequestGet: PagesFunction = async ({ request, env }) => {
   const reqUrl = new URL(request.url);
+  const resolvedSecret = resolveSessionSecret(env, { hostname: reqUrl.hostname });
+  if (!resolvedSecret) {
+    console.error('[vzads-oidc] No session secret configured for production host', {
+      hostname: reqUrl.hostname,
+    });
+    return new Response(
+      JSON.stringify({ error: 'Konfigurasi sesi server belum lengkap.' }),
+      {
+        status: 503,
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+        },
+      },
+    );
+  }
+
   const issuer = normalizeIssuer(env.VZ_ACCOUNTS_ISSUER);
   const clientId = (env.VZ_OIDC_CLIENT_ID || VZ_DEFAULT_CLIENT_ID).trim();
   const scope = (env.VZ_OIDC_SCOPE || VZ_DEFAULT_SCOPE).trim();
   const redirectUri = (env.VZ_OIDC_REDIRECT_URI || `${reqUrl.origin}/auth/callback`).trim();
-  const signingSecret = resolveSigningSecret(env.VZ_ADS_SIGNING_SECRET);
+  const returnTo = sanitizeReturnToPath(reqUrl.searchParams.get('returnTo'));
 
   const tx = await createOidcAuthorizationRequest({
     issuer,
     clientId,
     redirectUri,
     scope,
-    signingSecret,
+    signingSecret: resolvedSecret.secret,
+    returnTo,
   });
 
   // Also store single-use PKCE transaction in KV when available
@@ -35,6 +55,7 @@ export const onRequestGet: PagesFunction = async ({ request, env }) => {
         oidcNonce: tx.oidcNonce,
         codeVerifier: tx.codeVerifier,
         redirectUri,
+        returnTo: tx.returnTo,
       }),
       { expirationTtl: 600 },
     );
@@ -72,6 +93,7 @@ export const onRequestGet: PagesFunction = async ({ request, env }) => {
       issuer,
       clientId,
       redirectUri,
+      returnTo: tx.returnTo,
     }),
     { status: 200, headers },
   );

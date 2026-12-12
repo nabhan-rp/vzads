@@ -34,6 +34,7 @@ export interface CloudflareEnv {
   ADS_KV?: KVNamespace;
   ADS_CREATIVES?: R2Bucket;
   VZACCOUNTS?: CfFetcher;
+  SESSION_SECRET?: string;
   VZ_ADS_SIGNING_SECRET?: string;
   VZ_ADS_MODERATOR_PASSCODE?: string;
   INTERNAL_RPC_SECRET?: string;

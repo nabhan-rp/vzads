@@ -1,4 +1,13 @@
-import { VZ_SESSION_COOKIE, isAllowedOriginHeader, serializeCookie } from '../../lib/vzOidc';
+import { resolveSessionSecret } from '../../lib/edgeCrypto';
+import {
+  VZ_SESSION_COOKIE,
+  isAllowedOriginHeader,
+  normalizeIssuer,
+  openVzUserSessionCookieValue,
+  parseCookies,
+  revokeVzAccessToken,
+  serializeCookie,
+} from '../../lib/vzOidc';
 import type { PagesFunction } from '../../types';
 
 export const onRequestPost: PagesFunction = async ({ request, env }) => {
@@ -13,6 +22,23 @@ export const onRequestPost: PagesFunction = async ({ request, env }) => {
       status: 403,
       headers: { 'Content-Type': 'application/json; charset=utf-8' },
     });
+  }
+
+  // Best-effort upstream revocation at accounts.vz.gay/oauth/revoke
+  const cookies = parseCookies(request.headers.get('Cookie'));
+  const rawSession = cookies[VZ_SESSION_COOKIE];
+  if (rawSession) {
+    const resolvedSecret = resolveSessionSecret(env, { hostname: reqUrl.hostname });
+    if (resolvedSecret) {
+      const opened = await openVzUserSessionCookieValue(rawSession, resolvedSecret.secret);
+      if (opened?.accessToken) {
+        await revokeVzAccessToken({
+          issuer: normalizeIssuer(env.VZ_ACCOUNTS_ISSUER),
+          accessToken: opened.accessToken,
+          vzAccountsBinding: env.VZACCOUNTS,
+        });
+      }
+    }
   }
 
   const headers = new Headers({

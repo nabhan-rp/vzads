@@ -19,6 +19,21 @@ export interface UseVzAuthResult {
   signOut: () => Promise<void>;
 }
 
+function isEmbeddedIframe(): boolean {
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
+function getCleanCurrentPath(): string {
+  const params = new URLSearchParams(window.location.search);
+  params.delete('auth_error');
+  const query = params.toString();
+  return `${window.location.pathname}${query ? `?${query}` : ''}`;
+}
+
 export function useVzAuth(options?: {
   onAuthChange?: (authenticated: boolean, user: VzAccountUser | null) => void;
   popupBlockedMessage?: string;
@@ -65,6 +80,16 @@ export function useVzAuth(options?: {
   }, []);
 
   useEffect(() => {
+    // Surface top-level redirect OAuth errors once and clean URL
+    const params = new URLSearchParams(window.location.search);
+    const authError = params.get('auth_error');
+    if (authError) {
+      setError(authError.slice(0, 240));
+      params.delete('auth_error');
+      const nextSearch = params.toString();
+      const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+      window.history.replaceState({}, '', nextUrl);
+    }
     void refreshStatus();
   }, [refreshStatus]);
 
@@ -74,7 +99,7 @@ export function useVzAuth(options?: {
       if (event.origin !== window.location.origin) return;
       if (popupRef.current && event.source !== popupRef.current) return;
 
-      const data = event.data as { type?: string; message?: string } | null;
+      const data = event.data as { type?: string; message?: string; error?: string } | null;
       if (!data || typeof data.type !== 'string') return;
 
       if (data.type === 'OAUTH_AUTH_SUCCESS') {
@@ -91,7 +116,7 @@ export function useVzAuth(options?: {
         stopPolling();
         popupRef.current = null;
         setBusy(false);
-        setError(data.message || 'Autentikasi Akun VZ gagal atau dibatalkan.');
+        setError(data.message || data.error || 'Autentikasi Akun VZ gagal atau dibatalkan.');
       }
     };
 
@@ -106,13 +131,21 @@ export function useVzAuth(options?: {
     setError(null);
     setBusy(true);
     try {
-      const res = await fetch('/api/auth/url', {
+      const returnTo = encodeURIComponent(getCleanCurrentPath());
+      const res = await fetch(`/api/auth/url?returnTo=${returnTo}`, {
         credentials: 'include',
         headers: { Accept: 'application/json' },
       });
       const data = (await res.json().catch(() => ({}))) as { url?: string; error?: string };
       if (!res.ok || !data.url) {
         throw new Error(data.error || 'Gagal menyiapkan sesi masuk Akun VZ.');
+      }
+
+      // Direct same-tab redirect when opened directly on ads.vz.gay (top-level window);
+      // automatic popup flow when embedded inside an iframe preview.
+      if (!isEmbeddedIframe()) {
+        window.location.assign(data.url);
+        return;
       }
 
       const width = 540;

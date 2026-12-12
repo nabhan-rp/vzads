@@ -42,19 +42,23 @@ import {
   VZ_DEFAULT_CLIENT_ID,
   VZ_DEFAULT_SCOPE,
   VZ_SESSION_COOKIE,
+  VZ_SESSION_TTL_SECONDS,
   computePkceChallengeS256,
   exchangeOidcAuthorizationCode,
   fetchVzUserinfo,
   generatePkceVerifier,
   normalizeIssuer,
+  openVzUserSessionCookieValue,
   parseCookies,
   renderOAuthCallbackHtml,
+  revokeVzAccessToken,
+  sanitizeReturnToPath,
+  sealVzUserSessionCookieValue,
   serializeCookie,
   sha256Hex,
-  signVzUserSessionCookieValue,
   verifyVzAccountJwt,
 } from './functions/lib/vzOidc.ts';
-import { verifyHmacToken } from './functions/lib/edgeCrypto.ts';
+import { resolveSessionSecret } from './functions/lib/edgeCrypto.ts';
 
 dotenv.config();
 
@@ -68,6 +72,16 @@ const SIGNING_SECRET =
   process.env.VZ_ADS_SIGNING_SECRET && process.env.VZ_ADS_SIGNING_SECRET.trim().length >= 16
     ? process.env.VZ_ADS_SIGNING_SECRET.trim()
     : crypto.randomBytes(32).toString('hex');
+
+// Standardized VZ ecosystem session secret fallback order: SESSION_SECRET -> VZ_ADS_SIGNING_SECRET -> INTERNAL_RPC_SECRET -> ephemeral (dev/preview)
+const SESSION_SECRET = resolveSessionSecret(
+  {
+    SESSION_SECRET: process.env.SESSION_SECRET,
+    VZ_ADS_SIGNING_SECRET: process.env.VZ_ADS_SIGNING_SECRET,
+    INTERNAL_RPC_SECRET: process.env.INTERNAL_RPC_SECRET,
+  },
+  { allowEphemeralFallback: true },
+)!.secret;
 
 // Moderator credential state: env var always takes precedence over first-run claimed scrypt hash
 let claimedModeratorHash: { saltHex: string; keyHex: string } | null = null;
@@ -168,6 +182,7 @@ interface PendingOidcStateEntry {
   oidcNonce: string;
   codeVerifier: string;
   redirectUri: string;
+  returnTo: string;
   expiresAt: number;
 }
 
@@ -237,31 +252,12 @@ async function resolveExpressVzUser(req: Request): Promise<VzAccountUser | null>
     }
   }
 
-  // 2. Signed HttpOnly session cookie
+  // 2. AES-256-GCM sealed HttpOnly session cookie
   const cookies = parseCookies(req.headers.cookie || null);
   const rawSession = cookies[VZ_SESSION_COOKIE];
   if (!rawSession) return null;
-  const session = await verifyHmacToken<{
-    typ?: string;
-    sub?: string;
-    legacySub?: string | null;
-    email?: string | null;
-    vzMail?: string | null;
-    username?: string | null;
-    name?: string | null;
-    vzMailActivated?: boolean;
-  }>(rawSession, SIGNING_SECRET);
-  if (!session || session.typ !== 'vz_user_session' || !session.sub) return null;
-
-  return {
-    vzSub: String(session.sub),
-    legacyAuth0Sub: session.legacySub ? String(session.legacySub) : null,
-    primaryEmail: session.email ? String(session.email) : null,
-    vzMail: session.vzMail ? String(session.vzMail) : null,
-    preferredUsername: session.username ? String(session.username) : null,
-    name: session.name ? String(session.name) : null,
-    vzMailActivated: Boolean(session.vzMailActivated),
-  };
+  const opened = await openVzUserSessionCookieValue(rawSession, SESSION_SECRET);
+  return opened ? opened.user : null;
 }
 
 // Runtime store seeded with realistic VZ ecosystem properties and campaigns
@@ -400,7 +396,7 @@ async function startServer() {
   app.use(express.json({ limit: '64kb' }));
 
   // Akun VZ OIDC PKCE (S256) Authentication Endpoints
-  app.get('/api/auth/url', async (_req, res) => {
+  app.get('/api/auth/url', async (req, res) => {
     const now = Date.now();
     for (const [k, entry] of pendingOidcStates.entries()) {
       if (entry.expiresAt <= now) pendingOidcStates.delete(k);
@@ -415,6 +411,7 @@ async function startServer() {
     const clientId = getOidcClientId();
     const scope = getOidcScope();
     const redirectUri = getOidcRedirectUri();
+    const returnTo = sanitizeReturnToPath(typeof req.query['returnTo'] === 'string' ? req.query['returnTo'] : '/');
 
     const state = crypto.randomBytes(24).toString('hex');
     const browserNonce = crypto.randomBytes(24).toString('hex');
@@ -428,6 +425,7 @@ async function startServer() {
       oidcNonce,
       codeVerifier,
       redirectUri,
+      returnTo,
       expiresAt: now + OIDC_STATE_TTL_MS,
     });
 
@@ -459,6 +457,7 @@ async function startServer() {
       issuer,
       clientId,
       redirectUri,
+      returnTo,
     });
   });
 
@@ -490,7 +489,7 @@ async function startServer() {
       res
         .status(400)
         .type('html')
-        .send(renderOAuthCallbackHtml(false, error || 'State OIDC tidak valid atau kedaluwarsa.'));
+        .send(renderOAuthCallbackHtml(false, error || 'State OIDC tidak valid atau kedaluwarsa.', entry?.returnTo));
       return;
     }
 
@@ -524,7 +523,7 @@ async function startServer() {
         res
           .status(401)
           .type('html')
-          .send(renderOAuthCallbackHtml(false, 'Verifikasi tanda tangan token Akun VZ gagal.'));
+          .send(renderOAuthCallbackHtml(false, 'Verifikasi tanda tangan token Akun VZ gagal.', entry.returnTo));
         return;
       }
 
@@ -539,21 +538,26 @@ async function startServer() {
         vzMailActivated: Boolean(primaryClaims.vz_mail_activated ?? userinfo?.vz_mail_activated),
       };
 
-      const sessionToken = await signVzUserSessionCookieValue(user, SIGNING_SECRET);
+      const sessionToken = await sealVzUserSessionCookieValue(user, SESSION_SECRET, {
+        accessToken: tokenData.access_token,
+      });
       res.setHeader('Set-Cookie', [
         clearStateHeader,
         serializeCookie(VZ_SESSION_COOKIE, sessionToken, {
           path: '/',
-          maxAge: 7 * 24 * 60 * 60,
+          maxAge: VZ_SESSION_TTL_SECONDS,
           httpOnly: true,
           secure: true,
           sameSite: 'None',
         }),
       ]);
-      res.status(200).type('html').send(renderOAuthCallbackHtml(true));
+      res.status(200).type('html').send(renderOAuthCallbackHtml(true, undefined, entry.returnTo));
     } catch (err) {
       console.error('OIDC callback error:', err);
-      res.status(500).type('html').send(renderOAuthCallbackHtml(false, 'Pertukaran token Akun VZ gagal.'));
+      res
+        .status(500)
+        .type('html')
+        .send(renderOAuthCallbackHtml(false, 'Pertukaran token Akun VZ gagal.', entry.returnTo));
     }
   });
 
@@ -570,13 +574,26 @@ async function startServer() {
     });
   });
 
-  app.post('/api/auth/logout', (req, res) => {
+  app.post('/api/auth/logout', async (req, res) => {
     const origin = req.headers.origin;
     const expectedOrigin = getExpectedAppOrigin();
     if (!origin || origin !== expectedOrigin) {
       res.status(403).json({ error: 'Forbidden origin' });
       return;
     }
+
+    const cookies = parseCookies(req.headers.cookie || null);
+    const rawSession = cookies[VZ_SESSION_COOKIE];
+    if (rawSession) {
+      const opened = await openVzUserSessionCookieValue(rawSession, SESSION_SECRET);
+      if (opened?.accessToken) {
+        await revokeVzAccessToken({
+          issuer: getOidcIssuer(),
+          accessToken: opened.accessToken,
+        });
+      }
+    }
+
     res.setHeader(
       'Set-Cookie',
       serializeCookie(VZ_SESSION_COOKIE, '', {

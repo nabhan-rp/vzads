@@ -1,12 +1,22 @@
 /**
  * Pure Web Standard / Web Crypto OIDC PKCE (S256) & JWKS Verifier for Akun VZ (accounts.vz.gay).
- * Supports both Cloudflare Workers Service Binding (`VZACCOUNTS`) and public HTTPS JWKS/OIDC endpoints.
+ * Supports Cloudflare Pages Service Binding (`VZACCOUNTS`) with automatic public-fetch fallback
+ * (`global_fetch_strictly_public` compatible, avoiding Cloudflare Error 1042), AES-256-GCM sealed
+ * HttpOnly session cookies, and upstream token revocation via `/oauth/revoke`.
  * Zero Node.js built-in imports so it runs identically in Cloudflare Pages Functions and Node.js 20+.
  */
 
 import type { VzAccountUser } from '../../src/shared/vzIdentity';
 import type { CfFetcher, CloudflareEnv } from '../types';
-import { constantTimeEqual, randomHex, resolveSigningSecret, signHmacToken, verifyHmacToken } from './edgeCrypto';
+import {
+  constantTimeEqual,
+  openAesGcmPayload,
+  randomHex,
+  resolveSessionSecret,
+  sealAesGcmPayload,
+  signHmacToken,
+  verifyHmacToken,
+} from './edgeCrypto';
 
 export const VZ_DEFAULT_ISSUER = 'https://accounts.vz.gay';
 export const VZ_DEFAULT_CLIENT_ID = 'vzads';
@@ -18,7 +28,8 @@ export const VZ_SESSION_COOKIE = 'vzads_session';
 
 const JWKS_CACHE_TTL_MS = 5 * 60 * 1000;
 const OIDC_TX_TTL_MS = 10 * 60 * 1000;
-const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+export const VZ_SESSION_TTL_SECONDS = 7 * 24 * 60 * 60;
+const SESSION_TTL_MS = VZ_SESSION_TTL_SECONDS * 1000;
 
 interface JwkKey extends JsonWebKey {
   kid?: string;
@@ -50,7 +61,7 @@ export interface VerifiedVzJwtClaims {
   legacy_auth0_sub?: string;
 }
 
-export interface SignedVzSessionClaims extends Record<string, unknown> {
+export interface SealedVzSessionClaims extends Record<string, unknown> {
   typ: 'vz_user_session';
   sub: string;
   legacySub?: string | null;
@@ -59,6 +70,7 @@ export interface SignedVzSessionClaims extends Record<string, unknown> {
   username?: string | null;
   name?: string | null;
   vzMailActivated?: boolean;
+  accessToken?: string | null;
   exp: number;
 }
 
@@ -69,6 +81,7 @@ interface SignedOidcTxClaims extends Record<string, unknown> {
   oidcNonce: string;
   codeVerifier: string;
   redirectUri: string;
+  returnTo: string;
   exp: number;
 }
 
@@ -119,6 +132,24 @@ export function normalizeIssuer(raw?: string): string {
   return (raw || VZ_DEFAULT_ISSUER).trim().replace(/\/+$/, '');
 }
 
+/**
+ * Restricts post-login `returnTo` strictly to safe relative in-app paths (blocks open redirects).
+ */
+export function sanitizeReturnToPath(raw?: string | null): string {
+  if (!raw || typeof raw !== 'string') return '/';
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//') || trimmed.startsWith('/\\')) {
+    return '/';
+  }
+  if (/[\u0000-\u001F\u007F]/.test(trimmed)) {
+    return '/';
+  }
+  if (trimmed.length > 200) {
+    return '/';
+  }
+  return trimmed;
+}
+
 export function parseCookies(cookieHeader: string | null): Record<string, string> {
   const out: Record<string, string> = {};
   if (!cookieHeader) return out;
@@ -157,6 +188,43 @@ export function isAllowedOriginHeader(originHeader: string | null, allowedOrigin
   return allowedOrigins.some((allowed) => allowed.trim().replace(/\/+$/, '') === clean);
 }
 
+/**
+ * Standardized resilient fetch to Akun VZ:
+ * 1. Prefers Cloudflare Service Binding `VZACCOUNTS` (zero-latency, immune to Error 1042).
+ * 2. Falls back automatically to public `fetch` (enabled by `global_fetch_strictly_public`).
+ */
+async function fetchVzAccountsEndpoint(
+  path: string,
+  init: RequestInit,
+  options: { issuer: string; vzAccountsBinding?: CfFetcher },
+): Promise<Response> {
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  const publicUrl = `${normalizeIssuer(options.issuer)}${normalizedPath}`;
+
+  if (options.vzAccountsBinding) {
+    try {
+      const bindingResp = await options.vzAccountsBinding.fetch(
+        `https://vzaccounts.internal${normalizedPath}`,
+        init,
+      );
+      if (bindingResp.status < 500) {
+        return bindingResp;
+      }
+      console.warn('[vzads-oidc] VZACCOUNTS binding returned 5xx, falling back to public fetch', {
+        path: normalizedPath,
+        status: bindingResp.status,
+      });
+    } catch (err) {
+      console.warn('[vzads-oidc] VZACCOUNTS binding error, falling back to public fetch', {
+        path: normalizedPath,
+        reason: err instanceof Error ? err.message : 'unknown',
+      });
+    }
+  }
+
+  return fetch(publicUrl, init);
+}
+
 async function fetchJwksKeys(options: {
   issuer: string;
   vzAccountsBinding?: CfFetcher;
@@ -168,17 +236,14 @@ async function fetchJwksKeys(options: {
     return cached.keys;
   }
 
-  const endpoint = options.vzAccountsBinding
-    ? 'https://vzaccounts.internal/.well-known/jwks.json'
-    : `${options.issuer}/.well-known/jwks.json`;
-  const fetcher = options.vzAccountsBinding
-    ? options.vzAccountsBinding.fetch.bind(options.vzAccountsBinding)
-    : fetch;
-
-  const resp = await fetcher(endpoint, {
-    method: 'GET',
-    headers: { Accept: 'application/json' },
-  });
+  const resp = await fetchVzAccountsEndpoint(
+    '/.well-known/jwks.json',
+    {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+    },
+    { issuer: options.issuer, vzAccountsBinding: options.vzAccountsBinding },
+  );
   if (!resp.ok) {
     throw new Error(`JWKS fetch failed (${resp.status})`);
   }
@@ -310,6 +375,7 @@ export async function createOidcAuthorizationRequest(options: {
   redirectUri: string;
   scope: string;
   signingSecret: string;
+  returnTo?: string;
 }): Promise<{
   authorizeUrl: string;
   state: string;
@@ -318,6 +384,7 @@ export async function createOidcAuthorizationRequest(options: {
   codeVerifier: string;
   oidcNonce: string;
   nonceHash: string;
+  returnTo: string;
 }> {
   const state = randomHex(24);
   const browserNonce = randomHex(24);
@@ -325,6 +392,7 @@ export async function createOidcAuthorizationRequest(options: {
   const codeVerifier = generatePkceVerifier(48);
   const codeChallenge = await computePkceChallengeS256(codeVerifier);
   const nonceHash = await sha256Hex(browserNonce);
+  const safeReturnTo = sanitizeReturnToPath(options.returnTo);
 
   const signedTxToken = await signHmacToken(
     {
@@ -334,6 +402,7 @@ export async function createOidcAuthorizationRequest(options: {
       oidcNonce,
       codeVerifier,
       redirectUri: options.redirectUri,
+      returnTo: safeReturnTo,
       exp: Date.now() + OIDC_TX_TTL_MS,
     } satisfies SignedOidcTxClaims,
     options.signingSecret,
@@ -358,6 +427,7 @@ export async function createOidcAuthorizationRequest(options: {
     codeVerifier,
     oidcNonce,
     nonceHash,
+    returnTo: safeReturnTo,
   };
 }
 
@@ -366,7 +436,7 @@ export async function verifyOidcCallbackTransaction(options: {
   browserNonceCookie: string | undefined;
   signedTxCookie: string | undefined;
   signingSecret: string;
-}): Promise<{ codeVerifier: string; redirectUri: string; oidcNonce: string } | null> {
+}): Promise<{ codeVerifier: string; redirectUri: string; oidcNonce: string; returnTo: string } | null> {
   if (!options.incomingState || !options.browserNonceCookie || !options.signedTxCookie) {
     return null;
   }
@@ -381,6 +451,7 @@ export async function verifyOidcCallbackTransaction(options: {
     codeVerifier: tx.codeVerifier,
     redirectUri: tx.redirectUri,
     oidcNonce: tx.oidcNonce,
+    returnTo: sanitizeReturnToPath(tx.returnTo),
   };
 }
 
@@ -393,13 +464,6 @@ export async function exchangeOidcAuthorizationCode(options: {
   redirectUri: string;
   vzAccountsBinding?: CfFetcher;
 }): Promise<{ access_token: string; id_token?: string; scope?: string; expires_in?: number }> {
-  const endpoint = options.vzAccountsBinding
-    ? 'https://vzaccounts.internal/oauth/token'
-    : `${normalizeIssuer(options.issuer)}/oauth/token`;
-  const fetcher = options.vzAccountsBinding
-    ? options.vzAccountsBinding.fetch.bind(options.vzAccountsBinding)
-    : fetch;
-
   const form = new URLSearchParams({
     grant_type: 'authorization_code',
     client_id: options.clientId,
@@ -411,14 +475,18 @@ export async function exchangeOidcAuthorizationCode(options: {
     form.set('client_secret', options.clientSecret);
   }
 
-  const resp = await fetcher(endpoint, {
-    method: 'POST',
-    headers: {
-      Accept: 'application/json',
-      'Content-Type': 'application/x-www-form-urlencoded',
+  const resp = await fetchVzAccountsEndpoint(
+    '/oauth/token',
+    {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: form.toString(),
     },
-    body: form.toString(),
-  });
+    { issuer: options.issuer, vzAccountsBinding: options.vzAccountsBinding },
+  );
 
   const data = (await resp.json().catch(() => ({}))) as {
     access_token?: string;
@@ -429,6 +497,11 @@ export async function exchangeOidcAuthorizationCode(options: {
     error_description?: string;
   };
   if (!resp.ok || !data.access_token) {
+    console.error('[vzads-oidc] /oauth/token failed', {
+      status: resp.status,
+      error: data.error || 'unknown',
+      usedBinding: Boolean(options.vzAccountsBinding),
+    });
     throw new Error(data.error_description || data.error || `Token exchange failed (${resp.status})`);
   }
   return {
@@ -444,21 +517,18 @@ export async function fetchVzUserinfo(options: {
   accessToken: string;
   vzAccountsBinding?: CfFetcher;
 }): Promise<Partial<VerifiedVzJwtClaims> | null> {
-  const endpoint = options.vzAccountsBinding
-    ? 'https://vzaccounts.internal/oauth/userinfo'
-    : `${normalizeIssuer(options.issuer)}/oauth/userinfo`;
-  const fetcher = options.vzAccountsBinding
-    ? options.vzAccountsBinding.fetch.bind(options.vzAccountsBinding)
-    : fetch;
-
   try {
-    const resp = await fetcher(endpoint, {
-      method: 'GET',
-      headers: {
-        Accept: 'application/json',
-        Authorization: `Bearer ${options.accessToken}`,
+    const resp = await fetchVzAccountsEndpoint(
+      '/oauth/userinfo',
+      {
+        method: 'GET',
+        headers: {
+          Accept: 'application/json',
+          Authorization: `Bearer ${options.accessToken}`,
+        },
       },
-    });
+      { issuer: options.issuer, vzAccountsBinding: options.vzAccountsBinding },
+    );
     if (!resp.ok) return null;
     return (await resp.json()) as Partial<VerifiedVzJwtClaims>;
   } catch {
@@ -466,11 +536,48 @@ export async function fetchVzUserinfo(options: {
   }
 }
 
-export async function signVzUserSessionCookieValue(
+/**
+ * Revokes the upstream OAuth access_token at `accounts.vz.gay/oauth/revoke` on logout.
+ * Fails gracefully so local cookie clearance is never blocked by transient upstream errors.
+ */
+export async function revokeVzAccessToken(options: {
+  issuer: string;
+  accessToken?: string | null;
+  vzAccountsBinding?: CfFetcher;
+}): Promise<boolean> {
+  const token = (options.accessToken || '').trim();
+  if (!token) return false;
+  try {
+    const form = new URLSearchParams({ token });
+    const resp = await fetchVzAccountsEndpoint(
+      '/oauth/revoke',
+      {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: form.toString(),
+      },
+      { issuer: options.issuer, vzAccountsBinding: options.vzAccountsBinding },
+    );
+    return resp.ok;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Seals the authenticated Akun VZ user session into an AES-256-GCM encrypted HttpOnly cookie value.
+ * Upstream `accessToken` is kept strictly inside the encrypted ciphertext for `/oauth/revoke` on logout.
+ */
+export async function sealVzUserSessionCookieValue(
   user: VzAccountUser,
-  signingSecret: string,
+  sessionSecret: string,
+  options?: { accessToken?: string | null; ttlMs?: number },
 ): Promise<string> {
-  return signHmacToken(
+  const clampedTtlMs = Math.min(Math.max(options?.ttlMs ?? SESSION_TTL_MS, 60_000), SESSION_TTL_MS);
+  return sealAesGcmPayload(
     {
       typ: 'vz_user_session',
       sub: user.vzSub,
@@ -480,22 +587,60 @@ export async function signVzUserSessionCookieValue(
       username: user.preferredUsername || null,
       name: user.name || null,
       vzMailActivated: Boolean(user.vzMailActivated),
-      exp: Date.now() + SESSION_TTL_MS,
-    } satisfies SignedVzSessionClaims,
-    signingSecret,
+      accessToken: options?.accessToken || null,
+      exp: Date.now() + clampedTtlMs,
+    } satisfies SealedVzSessionClaims,
+    sessionSecret,
   );
+}
+
+/**
+ * Opens an AES-256-GCM sealed `vzads_session` cookie (with graceful backward read support
+ * for previously issued 2-segment HMAC session cookies during seamless rollouts).
+ */
+export async function openVzUserSessionCookieValue(
+  cookieValue: string,
+  sessionSecret: string,
+): Promise<{ user: VzAccountUser; accessToken: string | null } | null> {
+  if (!cookieValue) return null;
+
+  let claims: SealedVzSessionClaims | null = null;
+  if (cookieValue.startsWith('v1.')) {
+    claims = await openAesGcmPayload<SealedVzSessionClaims>(cookieValue, sessionSecret);
+  } else {
+    claims = await verifyHmacToken<SealedVzSessionClaims>(cookieValue, sessionSecret);
+  }
+
+  if (!claims || claims.typ !== 'vz_user_session' || !claims.sub) return null;
+  return {
+    user: {
+      vzSub: String(claims.sub),
+      legacyAuth0Sub: claims.legacySub ? String(claims.legacySub) : null,
+      primaryEmail: claims.email ? String(claims.email) : null,
+      vzMail: claims.vzMail ? String(claims.vzMail) : null,
+      preferredUsername: claims.username ? String(claims.username) : null,
+      name: claims.name ? String(claims.name) : null,
+      vzMailActivated: Boolean(claims.vzMailActivated),
+    },
+    accessToken: typeof claims.accessToken === 'string' && claims.accessToken ? claims.accessToken : null,
+  };
 }
 
 /**
  * Resolves the signed-in Akun VZ user from either:
  * 1. `Authorization: Bearer <OIDC JWT>` verified via JWKS / `VZACCOUNTS` binding
- * 2. Signed `vzads_session` HttpOnly cookie created by `/auth/callback`
+ * 2. AES-256-GCM sealed `vzads_session` HttpOnly cookie created by `/auth/callback`
  */
 export async function resolveVzUserFromRequest(
   request: Request,
   env: Pick<
     CloudflareEnv,
-    'VZ_ACCOUNTS_ISSUER' | 'VZ_OIDC_CLIENT_ID' | 'VZ_ADS_SIGNING_SECRET' | 'VZACCOUNTS'
+    | 'VZ_ACCOUNTS_ISSUER'
+    | 'VZ_OIDC_CLIENT_ID'
+    | 'SESSION_SECRET'
+    | 'VZ_ADS_SIGNING_SECRET'
+    | 'INTERNAL_RPC_SECRET'
+    | 'VZACCOUNTS'
   >,
 ): Promise<VzAccountUser | null> {
   const issuer = normalizeIssuer(env.VZ_ACCOUNTS_ISSUER);
@@ -534,34 +679,42 @@ export async function resolveVzUserFromRequest(
     }
   }
 
-  // 2. Signed HttpOnly session cookie
+  // 2. AES-256-GCM sealed HttpOnly session cookie
   const cookies = parseCookies(request.headers.get('Cookie'));
   const sessionCookie = cookies[VZ_SESSION_COOKIE];
   if (!sessionCookie) return null;
 
-  const secret = resolveSigningSecret(env.VZ_ADS_SIGNING_SECRET);
-  const session = await verifyHmacToken<SignedVzSessionClaims>(sessionCookie, secret);
-  if (!session || session.typ !== 'vz_user_session' || !session.sub) return null;
+  let hostname = '';
+  try {
+    hostname = new URL(request.url).hostname;
+  } catch {
+    hostname = '';
+  }
+  const resolvedSecret = resolveSessionSecret(env, { hostname });
+  if (!resolvedSecret) return null;
 
-  return {
-    vzSub: String(session.sub),
-    legacyAuth0Sub: session.legacySub ? String(session.legacySub) : null,
-    primaryEmail: session.email ? String(session.email) : null,
-    vzMail: session.vzMail ? String(session.vzMail) : null,
-    preferredUsername: session.username ? String(session.username) : null,
-    name: session.name ? String(session.name) : null,
-    vzMailActivated: Boolean(session.vzMailActivated),
-  };
+  const opened = await openVzUserSessionCookieValue(sessionCookie, resolvedSecret.secret);
+  return opened ? opened.user : null;
 }
 
-export function renderOAuthCallbackHtml(success: boolean, errorMessage?: string): string {
+export function renderOAuthCallbackHtml(
+  success: boolean,
+  errorMessage?: string,
+  returnTo = '/',
+): string {
+  const safeReturnTo = sanitizeReturnToPath(returnTo);
+  const errorText = errorMessage || 'Autentikasi Akun VZ belum berhasil.';
   const payload = success
-    ? { type: 'OAUTH_AUTH_SUCCESS' }
-    : { type: 'OAUTH_AUTH_ERROR', error: errorMessage || 'Authentication failed' };
+    ? { type: 'OAUTH_AUTH_SUCCESS', returnTo: safeReturnTo }
+    : { type: 'OAUTH_AUTH_ERROR', error: errorText, message: errorText };
   const safeJson = JSON.stringify(payload).replace(/</g, '\\u003c');
+  const safeRedirectUrl = success
+    ? safeReturnTo
+    : `/?auth_error=${encodeURIComponent(errorText)}`;
+  const safeRedirectJson = JSON.stringify(safeRedirectUrl).replace(/</g, '\\u003c');
   const statusText = success
-    ? 'Masuk dengan Akun VZ berhasil. Jendela ini akan tertutup otomatis.'
-    : 'Autentikasi Akun VZ belum berhasil. Anda dapat menutup jendela ini dan mencoba lagi.';
+    ? 'Masuk dengan Akun VZ berhasil. Mengalihkan kembali ke ads.vz.gay...'
+    : 'Autentikasi Akun VZ belum berhasil. Mengalihkan kembali ke ads.vz.gay...';
 
   return `<!doctype html>
 <html lang="id">
@@ -577,12 +730,15 @@ export function renderOAuthCallbackHtml(success: boolean, errorMessage?: string)
     <script>
       (function () {
         var msg = ${safeJson};
-        if (window.opener) {
-          window.opener.postMessage(msg, window.location.origin);
-          window.close();
-        } else {
-          window.location.href = '/';
+        var nextUrl = ${safeRedirectJson};
+        if (window.opener && !window.opener.closed) {
+          try {
+            window.opener.postMessage(msg, window.location.origin);
+            window.close();
+            return;
+          } catch (e) {}
         }
+        window.location.replace(nextUrl);
       })();
     </script>
     <p>${statusText}</p>

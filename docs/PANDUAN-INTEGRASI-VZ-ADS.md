@@ -39,11 +39,16 @@ Seluruh endpoint konsol dan pengiriman iklan (`/api/v1/*` dan `/sdk/ads.js`) ber
    ```
 2. Buat KV Namespace (`ADS_KV`) untuk deduplikasi klik/impresi dan R2 Bucket (`vz-ads-creatives`) untuk aset kreatif.
 3. Ikat binding `ADS_DB` (D1), `ADS_KV` (KV), dan `ADS_CREATIVES` (R2) di **Cloudflare Pages -> `vzads` -> Settings -> Bindings** (atau aktifkan blok komentar di `wrangler.toml` dengan UUID asli Anda).
-4. Setel secret kriptografi & moderator di **Settings -> Variables and Secrets** (atau via CLI):
+4. Setel secret standar ekosistem di **Settings -> Variables and Secrets** (atau via CLI):
    ```bash
+   npx wrangler pages secret put INTERNAL_RPC_SECRET --project-name=vzads
+   npx wrangler pages secret put SESSION_SECRET --project-name=vzads
    npx wrangler pages secret put VZ_ADS_SIGNING_SECRET --project-name=vzads
    npx wrangler pages secret put VZ_ADS_MODERATOR_PASSCODE --project-name=vzads
    ```
+   - `INTERNAL_RPC_SECRET` wajib diisi (sama persis dengan `vzdashboard`).
+   - `SESSION_SECRET` opsional namun disarankan unik untuk enkripsi cookie sesi **AES-256-GCM** (`vzads_session`). Jika tidak diisi, sistem otomatis fallback berurutan: `SESSION_SECRET` -> `VZ_ADS_SIGNING_SECRET` -> `INTERNAL_RPC_SECRET` (dan menolak login secara aman di produksi bila tidak ada satu pun yang terpasang).
+   - Tidak memerlukan `VZ_ECOSYSTEM_SHARED_SECRET` maupun `VZ_OIDC_CLIENT_SECRET`.
 5. Cek status mode penyimpanan aktif kapan saja di:
    ```text
    GET https://ads.vz.gay/api/v1/health
@@ -85,7 +90,7 @@ ads.vz.gay, pub-vz-core01, DIRECT, f08c47fec0942fa0
 
 ---
 
-## 4. Migrasi Akun VZ (`accounts.vz.gay`) & Ringkasan Dasbor (`myaccount.vz.gay`)
+## 4. Standarisasi Akun VZ (`accounts.vz.gay`) & Ringkasan Dasbor (`myaccount.vz.gay`)
 
 ### A. Migrasi Kolom Dual-Identity di D1 (`vz_ads_db`)
 Jika database `vz_ads_db` sudah ada sebelumnya, jalankan skrip migrasi berikut agar kolom `owner_sub`, `legacy_auth0_sub`, `owner_email`, dan `owner_vz_mail` ditambahkan pada tabel `publisher_sites`, `ad_units`, `campaigns`, dan `payouts`:
@@ -93,20 +98,19 @@ Jika database `vz_ads_db` sudah ada sebelumnya, jalankan skrip migrasi berikut a
 npx wrangler d1 execute vz_ads_db --remote --file=./cloudflare/migration-vz-accounts.sql
 ```
 
-### B. OIDC PKCE (S256) ke `accounts.vz.gay`
-1. Pastikan client publik `vzads` terdaftar di `vzaccounts` dengan `redirect_uris = ["https://ads.vz.gay/auth/callback"]`.
-2. Di Pages/Worker `vzads`, pasang Service Binding `VZACCOUNTS` -> `vzaccounts` (opsional, otomatis fallback ke `https://accounts.vz.gay/.well-known/jwks.json`).
+### B. OIDC PKCE (S256), Service Binding `VZACCOUNTS`, & Cookie Sesi AES-256-GCM
+1. Klien `vzads` sudah terdaftar resmi di `vzaccounts` sebagai **first-party public client** (PKCE `S256`, tanpa `client_secret`) dengan redirect `https://ads.vz.gay/auth/callback`.
+2. `wrangler.toml` mengaktifkan `compatibility_flags = ["global_fetch_strictly_public"]` dan Service Binding `VZACCOUNTS -> vzaccounts` sehingga pertukaran token `/oauth/token`, verifikasi JWKS ES256, `/oauth/userinfo`, dan `/oauth/revoke` bebas dari Cloudflare Error 1042 dan otomatis fallback ke public fetch bila diperlukan.
 3. Endpoint autentikasi aktif:
-   - `GET /api/auth/url` (membuat `state`, `nonce`, dan PKCE `S256`)
-   - `GET /auth/callback` (menukar `code`, memverifikasi JWT via JWKS/VZACCOUNTS, dan menerbitkan cookie sesi `HttpOnly`)
-   - `GET /api/auth/status` & `POST /api/auth/logout`
+   - `GET /api/auth/url?returnTo=...` (membuat `state`, `nonce`, PKCE `S256`, dan menjaga path `returnTo` secara aman)
+   - `GET /auth/callback` (menukar `code`, memverifikasi JWT ES256/RS256 via JWKS/`VZACCOUNTS`, menyegel cookie `vzads_session` `HttpOnly` dengan **AES-256-GCM** termasuk `access_token` untuk pencabutan saat logout)
+   - `GET /api/auth/status` (membaca sesi terenkripsi secara persisten lintas refresh)
+   - `POST /api/auth/logout` (mencabut `access_token` di `accounts.vz.gay/oauth/revoke` lalu membersihkan cookie sesi)
+4. Alur login adaptif: saat diakses langsung di `https://ads.vz.gay`, tombol masuk mengarahkan langsung pada tab yang sama; saat dijalankan di dalam iframe preview, otomatis membuka jendela pop-up aman.
 
 ### C. Endpoint Internal Read-Only untuk `vzdashboard` (`myaccount.vz.gay`)
-1. Setel secret bersama di kedua proyek (`vzads` dan `vzdashboard`):
-   ```bash
-   npx wrangler pages secret put INTERNAL_RPC_SECRET --project-name=vzads
-   ```
-2. Di `vzdashboard`, Service Binding `VZADS` -> `vzads` memanggil:
+1. Setel `INTERNAL_RPC_SECRET` yang identik di `vzads` dan `vzdashboard`.
+2. Di `vzdashboard`, Service Binding `VZADS -> vzads` memanggil:
    - `GET /internal/v1/user-summary`
    - Header: `X-VZ-Internal-Secret`, `X-VZ-User-Sub`, `X-VZ-Legacy-Sub`, `X-VZ-User-Email`, `X-VZ-Mail` (juga menerima `X-VZ-User-VzMail`).
    - Query ke `ADS_DB` bersifat **strictly read-only** (`SELECT COUNT(*)` berparameter) dengan pencarian dual-identity.

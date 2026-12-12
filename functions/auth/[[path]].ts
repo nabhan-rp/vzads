@@ -1,17 +1,18 @@
 import type { VzAccountUser } from '../../src/shared/vzIdentity';
-import { resolveSigningSecret } from '../lib/edgeCrypto';
+import { resolveSessionSecret } from '../lib/edgeCrypto';
 import {
   OIDC_STATE_COOKIE,
   OIDC_TX_COOKIE,
   VZ_DEFAULT_CLIENT_ID,
   VZ_SESSION_COOKIE,
+  VZ_SESSION_TTL_SECONDS,
   exchangeOidcAuthorizationCode,
   fetchVzUserinfo,
   normalizeIssuer,
   parseCookies,
   renderOAuthCallbackHtml,
+  sealVzUserSessionCookieValue,
   serializeCookie,
-  signVzUserSessionCookieValue,
   verifyOidcCallbackTransaction,
   verifyVzAccountJwt,
 } from '../lib/vzOidc';
@@ -59,14 +60,26 @@ export const onRequestGet: PagesFunction = async ({ request, env, params }) => {
   const state = reqUrl.searchParams.get('state') || undefined;
 
   const cookies = parseCookies(request.headers.get('Cookie'));
-  const signingSecret = resolveSigningSecret(env.VZ_ADS_SIGNING_SECRET);
-
   const htmlHeaders = new Headers({
     'Content-Type': 'text/html; charset=utf-8',
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
   });
   clearOidcCookies(htmlHeaders);
+
+  const resolvedSecret = resolveSessionSecret(env, { hostname: reqUrl.hostname });
+  if (!resolvedSecret) {
+    console.error('[vzads-oidc] No session secret configured on callback', {
+      hostname: reqUrl.hostname,
+    });
+    return new Response(
+      renderOAuthCallbackHtml(false, 'Konfigurasi sesi server belum lengkap.'),
+      {
+        status: 500,
+        headers: htmlHeaders,
+      },
+    );
+  }
 
   if (error || !code || !state) {
     return new Response(renderOAuthCallbackHtml(false, error || 'Parameter OIDC tidak lengkap.'), {
@@ -79,7 +92,7 @@ export const onRequestGet: PagesFunction = async ({ request, env, params }) => {
     incomingState: state,
     browserNonceCookie: cookies[OIDC_STATE_COOKIE],
     signedTxCookie: cookies[OIDC_TX_COOKIE],
-    signingSecret,
+    signingSecret: resolvedSecret.secret,
   });
 
   if (!tx) {
@@ -94,10 +107,13 @@ export const onRequestGet: PagesFunction = async ({ request, env, params }) => {
     const kvKey = `oidc_pkce:${state}`;
     const kvRaw = await env.ADS_KV.get(kvKey, 'text');
     if (!kvRaw) {
-      return new Response(renderOAuthCallbackHtml(false, 'Sesi otorisasi sudah digunakan atau kedaluwarsa.'), {
-        status: 400,
-        headers: htmlHeaders,
-      });
+      return new Response(
+        renderOAuthCallbackHtml(false, 'Sesi otorisasi sudah digunakan atau kedaluwarsa.', tx.returnTo),
+        {
+          status: 400,
+          headers: htmlHeaders,
+        },
+      );
     }
     await env.ADS_KV.put(kvKey, '', { expirationTtl: 60 });
   }
@@ -134,10 +150,13 @@ export const onRequestGet: PagesFunction = async ({ request, env, params }) => {
 
     const primaryClaims = verifiedIdToken || verifiedAccessToken;
     if (!primaryClaims) {
-      return new Response(renderOAuthCallbackHtml(false, 'Verifikasi tanda tangan token Akun VZ gagal.'), {
-        status: 401,
-        headers: htmlHeaders,
-      });
+      return new Response(
+        renderOAuthCallbackHtml(false, 'Verifikasi tanda tangan token Akun VZ gagal.', tx.returnTo),
+        {
+          status: 401,
+          headers: htmlHeaders,
+        },
+      );
     }
 
     const userinfo = await fetchVzUserinfo({
@@ -156,25 +175,27 @@ export const onRequestGet: PagesFunction = async ({ request, env, params }) => {
       vzMailActivated: Boolean(primaryClaims.vz_mail_activated ?? userinfo?.vz_mail_activated),
     };
 
-    const sessionToken = await signVzUserSessionCookieValue(user, signingSecret);
+    const sessionToken = await sealVzUserSessionCookieValue(user, resolvedSecret.secret, {
+      accessToken: tokenData.access_token,
+    });
     htmlHeaders.append(
       'Set-Cookie',
       serializeCookie(VZ_SESSION_COOKIE, sessionToken, {
         path: '/',
-        maxAge: 7 * 24 * 60 * 60,
+        maxAge: VZ_SESSION_TTL_SECONDS,
         httpOnly: true,
         secure: true,
         sameSite: 'None',
       }),
     );
 
-    return new Response(renderOAuthCallbackHtml(true), {
+    return new Response(renderOAuthCallbackHtml(true, undefined, tx.returnTo), {
       status: 200,
       headers: htmlHeaders,
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Pertukaran token Akun VZ gagal.';
-    return new Response(renderOAuthCallbackHtml(false, msg), {
+    return new Response(renderOAuthCallbackHtml(false, msg, tx.returnTo), {
       status: 500,
       headers: htmlHeaders,
     });

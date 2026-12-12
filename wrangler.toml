@@ -1,6 +1,7 @@
 #:schema node_modules/wrangler/config-schema.json
 name = "vzads"
-compatibility_date = "2025-01-01"
+compatibility_date = "2026-01-01"
+compatibility_flags = ["global_fetch_strictly_public"]
 pages_build_output_dir = "dist"
 
 [vars]
@@ -16,16 +17,23 @@ SPONSOR_DOMAIN = "jajanserver.com"
 VITE_SUPPORT_API_URL = "https://support.vz.gay"
 VITE_SUPPORT_TURNSTILE_SITE_KEY = "0x4AAAAAAGWaOorjmzmCqhEP"
 
+# Service Binding standar lintas ekosistem VZ (bebas Cloudflare Error 1042)
+[[services]]
+binding = "VZACCOUNTS"
+service = "vzaccounts"
+
 # Catatan Arsitektur Produksi Cloudflare Pages Functions (ads.vz.gay):
-# 1. Aktifkan binding D1, KV, R2, dan Service Binding VZACCOUNTS di bawah setelah resource siap
-#    (`npx wrangler d1 create vz_ads_db`, `npx wrangler kv namespace create ADS_KV`,
-#     `npx wrangler r2 bucket create vz-ads-creatives`).
-# 2. Simpan secret kriptografi, moderator, & RPC internal HANYA melalui `wrangler pages secret put`:
-#    - VZ_ADS_SIGNING_SECRET
-#    - VZ_ADS_MODERATOR_PASSCODE
-#    - INTERNAL_RPC_SECRET (harus sama dengan INTERNAL_RPC_SECRET di vzdashboard)
-#    - VZ_OIDC_CLIENT_SECRET (opsional jika client OIDC dibuat confidential; public PKCE tidak wajib)
-# 3. Biarkan blok binding di bawah dalam komentar selama deploy preview tanpa UUID asli.
+# 1. Klien OIDC `vzads` terdaftar resmi di `vzaccounts` sebagai first-party public client
+#    (PKCE S256, tanpa `client_secret`) dengan redirect `https://ads.vz.gay/auth/callback`.
+# 2. Standar secret produksi (`wrangler pages secret put <NAMA> --project-name=vzads`):
+#    - INTERNAL_RPC_SECRET      (wajib; sama dengan `vzdashboard`, juga fallback sesi)
+#    - SESSION_SECRET           (opsional/disarankan unik di `vzads` untuk enkripsi cookie AES-256-GCM;
+#                                urutan fallback otomatis: SESSION_SECRET -> VZ_ADS_SIGNING_SECRET -> INTERNAL_RPC_SECRET)
+#    - VZ_ADS_SIGNING_SECRET    (opsional; untuk tanda tangan token pelacakan impresi/klik)
+#    - VZ_ADS_MODERATOR_PASSCODE (opsional; kode akses konsol moderator jaringan)
+#    (Tidak membutuhkan VZ_ECOSYSTEM_SHARED_SECRET maupun VZ_OIDC_CLIENT_SECRET.)
+# 3. Karena `wrangler.toml` mengelola binding Pages, saat D1/KV/R2 sudah dibuat dengan UUID asli,
+#    aktifkan langsung blok di bawah ini lalu commit & push ke branch `main`:
 #
 # [[d1_databases]]
 # binding = "ADS_DB"
@@ -39,7 +47,3 @@ VITE_SUPPORT_TURNSTILE_SITE_KEY = "0x4AAAAAAGWaOorjmzmCqhEP"
 # [[r2_buckets]]
 # binding = "ADS_CREATIVES"
 # bucket_name = "vz-ads-creatives"
-#
-# [[services]]
-# binding = "VZACCOUNTS"
-# service = "vzaccounts"
